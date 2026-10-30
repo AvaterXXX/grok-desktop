@@ -72,3 +72,29 @@ test("migrates and normalizes desktop settings without discarding unknown fields
   assert.equal(migrateDesktopSettings({ appIcon: "old" }).appIcon, "old");
   assert.equal(migrateDesktopSettings({ appIcon: "nope" }).appIcon, "new");
 });
+
+test("project names keep their directories and drop a bad id", () => {
+  const migrated = migrateDesktopSettings({
+    version: 2,
+    projects: [
+      {
+        id: "p-good01",
+        name: " 示例项目 ",
+        dirs: ["D:\\workspace\\示例项目\\", "D:\\workspace\\示例项目", "not-a-path"],
+      },
+      { id: "../x", name: "nope", dirs: ["D:\\ok"] },
+    ],
+    sessionProjects: {
+      "01900000-0000-7000-8000-000000000001": "p-good01",
+      "../bad": "p-good01",
+    },
+    customFutureSetting: 7,
+  });
+  assert.equal(migrated.customFutureSetting, 7);
+  assert.equal(migrated.projects.length, 1);
+  assert.equal(migrated.projects[0].name, "示例项目");
+  assert.deepEqual(migrated.projects[0].dirs, ["D:\\workspace\\示例项目"]);
+  assert.deepEqual(migrated.sessionProjects, {
+    "01900000-0000-7000-8000-000000000001": "p-good01",
+  });
+});
