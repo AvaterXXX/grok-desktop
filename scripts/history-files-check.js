@@ -71,12 +71,13 @@ app
     const thoughtStepHost=()=>null,updateThoughtStepCount=()=>{},noteCallActivity=()=>{},isAgentBusy=()=>false;
     const promptInFlight=new Set(),refreshPinnedPrompt=()=>{},updateJumpToLatest=()=>{};
     const mapAssetsToMessageIndex=()=>new Map(),historyFrom=0;
-    let threadFollowBottom=false;
+    let threadFollowBottom=false, deferredAssetCount=0;
+    const refreshQuestionRail=()=>{};
     const clearThread=()=>{pane.replaceChildren();state.diffCardMap.clear();state.diffPathMap.clear();};
     const appendToolCard=()=>{};
     const appendTurn=(role,text)=>{if(role==='user')state.diffPathMap.clear();const el=document.createElement('div');el.className='turn '+role;const body=document.createElement('div');body.className='body md';body.innerHTML=renderMarkdown(text);el.append(body);pane.append(el);};
     const classifyAssistantTurns=()=>{},formatBytesUi=n=>n+' B',flashToast=()=>{},copyText=async()=>{};
-    ${["mergeToolPayload", "paintDiffCardStatus", "upsertDiffToolPayload", "foldToolCardIntoDiff", "appendDiffCard", "fileKeyFromCard", "cardDiffStats", "mergeTurnFiles", "paintHunksInto", "closeTurnFileSheet", "openTurnFileSheet", "buildTurnFileBox", "reconcileTurnFileSummary", "appendTurnFileSummary", "scheduleTurnFileSummary", "sealTurnFileSummaries", "renderHistoryWithAssets"].map(pick).join("\n")}
+    ${["uiText", "mergeToolPayload", "paintDiffCardStatus", "upsertDiffToolPayload", "foldToolCardIntoDiff", "appendDiffCard", "fileKeyFromCard", "cardDiffStats", "mergeTurnFiles", "paintHunksInto", "closeTurnFileSheet", "openTurnFileSheet", "buildTurnFileBox", "reconcileTurnFileSummary", "appendTurnFileSummary", "scheduleTurnFileSummary", "sealTurnFileSummaries", "renderHistoryRange", "renderHistoryWithAssets"].map(pick).join("\n")}
     ${source.slice(source.indexOf("function sessionCwdFor("), source.indexOf('$("btn-check-update")?.addEventListener'))}
     const messages=${JSON.stringify(messages)};
     renderHistoryWithAssets(messages,[],activeMeta,{pinBottom:false});

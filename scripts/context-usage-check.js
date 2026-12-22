@@ -63,6 +63,7 @@ app
     };
     ${[
       "formatTokens",
+      "formatTokensDetail",
       "formatTok",
       "formatRate",
       "formatSpeed",

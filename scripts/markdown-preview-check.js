@@ -109,13 +109,14 @@ app
       &&renderMarkdownPreview(document,'test',()=>'<div>'.repeat(70)+'x'+'</div>'.repeat(70))===null;
     host.remove();
     const uiLocale=()=>'zh',formatBytesUi=n=>n+' B',flashToast=()=>{},copyText=async()=>{},openLocalFilePath=async()=>{};
-    ${["paintHunksInto", "closeTurnFileSheet", "openTurnFileSheet"].map(pick).join("\n")}
+    ${["uiText", "collectFileHints", "paintHunksInto", "closeTurnFileSheet", "openTurnFileSheet"].map(pick).join("\n")}
     openTurnFileSheet({path:${JSON.stringify(file)},edits:[]});
     for(let i=0;i<100&&!document.querySelector('.tf-file-markdown');i++)await new Promise(r=>setTimeout(r,20));
     const article=document.querySelector('.tf-file-markdown');
     const rendered=!!article?.querySelector('h1')&&!!article?.querySelector('table')&&!!article?.querySelector('pre code');
     const noUndefined=!document.querySelector('.tf-sheet-head').textContent.includes('undefined');
     const buttons=document.querySelectorAll('.tf-preview-modes button');
+    if(buttons.length!==2)throw new Error("Markdown preview did not render both mode controls");
     buttons[1].click();
     const raw=document.querySelector('.tf-file-text');
     const sourceWorks=!raw.hidden&&article.hidden&&raw.textContent===${JSON.stringify(markdown)};

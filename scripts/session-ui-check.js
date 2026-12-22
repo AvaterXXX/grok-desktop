@@ -33,6 +33,7 @@ const functions = [
   "closeTurnFileSheet",
   "hideFileLinkMenu",
   "hideSessionCtx",
+  "hideProjectCtx",
   "hideQuotaCostTip",
   "openModelPop",
   "openEffortPop",
@@ -60,6 +61,7 @@ const functions = [
   "goalStillRunning",
 ];
 const noops = [
+  "refreshQuestionRail",
   "scrollToLastUserPrompt",
   "paintComposerAccess",
   "renderComposerStatus",
@@ -123,7 +125,7 @@ app
     for (const id of ['plan-panel','plan-list','plan-badge','plan-progress','plan-toggle-label',
       'plan-panel-label','btn-plan-toggle','subagent-panel','subagent-list','subagent-badge',
       'subagent-progress','btn-subagent-toggle','model-popover','model-submenu',
-      'effort-popover','mode-popover','slash-menu','session-ctx','quota-cost-tip',
+      'effort-popover','mode-popover','slash-menu','session-ctx','project-ctx','quota-cost-tip',
       'composer','mode-ico','lightbox']) make(id);
     make('message-input','textarea'); make('search','input');
     const image = document.createElement('img'); $('lightbox').append(image);
@@ -138,6 +140,7 @@ app
     let planOpen=false, subagentOpen=false, modelOpen=false, effortOpen=false, modeOpen=false;
     let modelSubKind=null, modelPopRequestSeq=0, slashOpen=false, slashIndex=0, slashFiltered=[];
     let sessionCtxReturnFocus=null, ctxSessionId=null, availableModels=[], currentModelId=null;
+    let projectCtxReturnFocus=null, projectCtx=null;
     let currentEffort='xhigh', effortOptions=[{id:'xhigh'}], connecting=false, openSeq=0;
     let pendingImages=[], pendingFiles=[], messageQueue=[], sessionHistory=[], historyFrom=0;
     let historyAssets=[], seenMedia=new Set(), lastUsedCwd=null, sessions=[], lastAccountUsage=null;
@@ -177,13 +180,13 @@ app
     const check=(condition,label)=> { if(!condition) throw new Error(label); };
     const allClosed=()=> !planOpen&&!subagentOpen&&!modelOpen&&!effortOpen&&!modeOpen&&!slashOpen &&
       ['plan-panel','subagent-panel','model-popover','model-submenu','effort-popover','mode-popover',
-      'slash-menu','session-ctx','lightbox'].every(id=>$(id).classList.contains('hidden')) &&
+      'slash-menu','session-ctx','project-ctx','lightbox'].every(id=>$(id).classList.contains('hidden')) &&
       !$('tf-sheet')&&!document.querySelector('.file-ctx-menu')&&$('quota-cost-tip').hidden;
     const openAll=()=> {
       setPlanOpen(true); setSubagentOpen(true); modelOpen=effortOpen=modeOpen=slashOpen=true;
       modelSubKind='model';
       for(const id of ['model-popover','model-submenu','effort-popover','mode-popover','slash-menu',
-        'session-ctx','lightbox']) $(id).classList.remove('hidden');
+        'session-ctx','project-ctx','lightbox']) $(id).classList.remove('hidden');
       $('quota-cost-tip').hidden=false;
       make('tf-sheet'); const menu=make('file-menu'); menu.className='file-ctx-menu';
       menu._dismiss=noop; $('lightbox').querySelector('img').src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';

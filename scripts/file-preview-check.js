@@ -39,7 +39,7 @@ app
     const copyText = async () => {};
     const activeId = null, activeMeta = null;
     const sessions = [], sessionUi = new Map();
-    ${["paintHunksInto", "closeTurnFileSheet", "openTurnFileSheet", "buildTurnFileBox"].map(pick).join("\n")}
+    ${["uiText", "paintHunksInto", "closeTurnFileSheet", "openTurnFileSheet", "buildTurnFileBox"].map(pick).join("\n")}
     ${source.slice(source.indexOf("function sessionCwdFor("), source.indexOf('$("btn-check-update")?.addEventListener'))}
     document.body.className = 'theme-light';
     document.body.innerHTML = '';
