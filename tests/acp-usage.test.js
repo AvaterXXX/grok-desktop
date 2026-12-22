@@ -282,15 +282,22 @@ test("official goal slash requests use the same frozen request model for streame
       activeSessionId: "session",
       activeSessionMeta: null,
       getAgent: () => client,
+      ensurePromptAgent: async (id) => {
+        assert.equal(id, client.sessionId);
+        return client;
+      },
       getAgentEntry: () => null,
       send() {},
     }),
   );
+  const started = new Promise((resolve) => client.once("activity", resolve));
   const slash = slashHandler(null, {
     command: "goal",
     args: "finish the work",
     sessionId: "session",
   });
+  await started;
+  assert.equal(client.isBusy(), true);
   await client.setModel("grok-4.7-build-fast");
   client.routeSessionUpdate({ sessionUpdate: "usage_update", usage: { inputTokens: 100 } }, {});
   finish({});

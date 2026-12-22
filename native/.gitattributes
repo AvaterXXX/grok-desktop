@@ -1,0 +1,2 @@
+patches/*.patch text eol=lf -whitespace
+crates/grok-native/resources/*-catalog.json text eol=lf

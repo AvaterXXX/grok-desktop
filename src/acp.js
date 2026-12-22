@@ -8,6 +8,18 @@ const path = require("path");
 const { fileURLToPath } = require("url");
 const { cliEnv, spawnCli } = require("./platform");
 
+function resolveWorkspacePath(cwd, value) {
+  if (typeof value !== "string" || value.length === 0) throw new Error("缺少文件路径");
+  if (process.platform === "win32" && /^(?:[a-z]:(?:$|[^/\\])|[/\\](?![/\\]))/i.test(value)) {
+    throw new Error("请使用完整路径或相对于工作目录的路径");
+  }
+  if (path.isAbsolute(value)) return path.normalize(value);
+  if (!cwd || !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error("会话工作目录不可用");
+  }
+  return path.resolve(cwd, value);
+}
+
 function pickErrorText(v, depth = 0) {
   if (v == null || depth > 4) return "";
   if (typeof v === "string") {
@@ -164,13 +176,17 @@ class AcpClient extends EventEmitter {
     this.requestModelId = null;
     this.promptCount = 0;
     this.backgroundTurn = false;
+    this.sawBackgroundReply = false;
     this.backgroundPromptId = null;
     this.backgroundStreamId = null;
     this.backgroundAwaitingId = false;
     this.promptEpoch = 0;
     this.activePromptEpoch = 0;
     this.backgroundEpoch = 0;
+    this.livePromptId = null;
+    this.sawForegroundReply = false;
     this.hostPromptIds = new Set();
+    this.completedPromptIds = new Set();
     this.suspended = false;
     this._terminals = new Map();
     /** @type {Array<{name:string,description?:string,input?:any,_meta?:any}>} */
@@ -342,6 +358,9 @@ class AcpClient extends EventEmitter {
     this._promptHadStream = false;
     this.promptEpoch += 1;
     this.activePromptEpoch = this.promptEpoch;
+    const promptEpoch = this.activePromptEpoch;
+    this.livePromptId = null;
+    this.sawForegroundReply = false;
     this.promptCount += 1;
     this.emitActivity();
     let res;
@@ -349,6 +368,11 @@ class AcpClient extends EventEmitter {
       res = await this.request("session/prompt", { sessionId: this.sessionId, prompt });
     } finally {
       this.promptCount -= 1;
+      if (this.activePromptEpoch === promptEpoch) {
+        if (this.livePromptId) this.rememberCompletedPrompt(this.livePromptId);
+        this.livePromptId = null;
+        this.sawForegroundReply = false;
+      }
       this.emitActivity();
     }
     const usage = extractUsage(res, res?.usage, res?.meta);
@@ -402,6 +426,14 @@ class AcpClient extends EventEmitter {
     const tries = [
       [
         "session/set_config_option",
+        { sessionId: this.sessionId, configId: "reasoning_effort", value: id },
+      ],
+      [
+        "session/set_config_option",
+        { sessionId: this.sessionId, configId: "reasoning_effort", value: { value: id } },
+      ],
+      [
+        "session/set_config_option",
         { sessionId: this.sessionId, category: "thought_level", value: id },
       ],
       [
@@ -442,6 +474,31 @@ class AcpClient extends EventEmitter {
     return res;
   }
 
+  /**
+   * Add text to the running turn. Does not cancel tools or bump promptCount.
+   * An unsupported CLI returns { ok:false, unsupported:true }.
+   */
+  async interject(text) {
+    if (!this.sessionId) throw new Error("no session");
+    if (this.suspended || this.disposing) throw new Error("session suspended");
+    const body = String(text ?? "").trim();
+    if (!body) throw new Error("empty interject");
+    try {
+      const result = await this.request("_x.ai/interject", {
+        sessionId: this.sessionId,
+        text: body,
+      });
+      return { ok: true, result: result ?? null };
+    } catch (err) {
+      const code = err && err.code;
+      const msg = String((err && err.message) || err || "");
+      if (code === -32601 || /method not found/i.test(msg)) {
+        return { ok: false, unsupported: true };
+      }
+      throw err;
+    }
+  }
+
   cancel() {
     if (!this.sessionId) return;
     this.writeLine({
@@ -459,73 +516,181 @@ class AcpClient extends EventEmitter {
     if (!this.disposing) this.emit("activity", { busy: this.isBusy() });
   }
 
-  releaseSettledPrompt() {
+  releaseSettledPrompt(epoch = this.activePromptEpoch, stopReason = "end_turn") {
     for (const [id, entry] of [...this.pending]) {
-      if (entry.method !== "session/prompt") continue;
+      if (entry.method !== "session/prompt" || entry.promptEpoch !== epoch) continue;
       this.pending.delete(id);
       if (entry.timer) clearTimeout(entry.timer);
-      entry.resolve({ stopReason: "end_turn" });
+      entry.resolve({ stopReason });
     }
   }
 
+  hasForegroundPrompt() {
+    if (!this.promptCount) return false;
+    for (const entry of this.pending.values()) {
+      if (entry.method === "session/prompt" && entry.promptEpoch === this.activePromptEpoch)
+        return true;
+    }
+    return false;
+  }
+
   trackTurnActivity(update, params) {
+    if (params?.sessionId && this.sessionId && params.sessionId !== this.sessionId) return;
     const kind = update.sessionUpdate || update.type;
-    const promptId = update.prompt_id || params?._meta?.promptId || null;
+    const promptId =
+      update.prompt_id ||
+      update.promptId ||
+      params?._meta?.promptId ||
+      params?._meta?.prompt_id ||
+      null;
     const hostTurn = update._meta?.hostTurn === true;
+    if (promptId && this.completedPromptIds.has(promptId)) return;
     if (hostTurn && promptId) this.hostPromptIds.add(promptId);
+    const foregroundPending = this.hasForegroundPrompt();
     if (kind === "turn_completed") {
-      if (this.hostPromptIds.delete(promptId)) return;
-      // A host slash response can finish while a synthetic background turn is
-      // still running. Only that background turn's completion releases it.
-      const finished = !/cancel|abort/i.test(
+      if (this.hostPromptIds.delete(promptId) || hostTurn) return;
+      // The answered turn ends session/prompt. A different background id must not.
+      const finished = !/cancel|abort|interrupt|^stopped$/i.test(
         String(update.stopReason || update.stop_reason || "end_turn"),
       );
-      if (this.backgroundAwaitingId && promptId) {
+      const unambiguousReply =
+        this.sawForegroundReply &&
+        (!this.livePromptId || !promptId) &&
+        !this.hostPromptIds.size &&
+        !this.backgroundTurn &&
+        finished &&
+        (!params?.sessionId || params.sessionId === this.sessionId) &&
+        !String(promptId || "").startsWith("task-completed");
+      const foreground =
+        foregroundPending && ((promptId && promptId === this.livePromptId) || unambiguousReply);
+      if (foreground) {
+        const completedId = promptId || this.livePromptId;
+        if (completedId) this.rememberCompletedPrompt(completedId);
+        this.livePromptId = null;
+        this.sawForegroundReply = false;
+        this.releaseSettledPrompt(
+          this.activePromptEpoch,
+          update.stopReason || update.stop_reason || "end_turn",
+        );
+      }
+      if (!foreground && this.backgroundAwaitingId && promptId) {
         this.backgroundPromptId = promptId;
         this.backgroundStreamId = promptId;
         this.backgroundAwaitingId = false;
       }
       const matchesPin = !this.backgroundPromptId || promptId === this.backgroundPromptId;
       const matchesStream = !!(this.backgroundStreamId && promptId === this.backgroundStreamId);
-      if (this.backgroundTurn && !this.backgroundAwaitingId && (matchesPin || matchesStream)) {
+      const anonymousBackground =
+        !foregroundPending && !promptId && (this.backgroundAwaitingId || this.sawBackgroundReply);
+      if (
+        !foreground &&
+        this.backgroundTurn &&
+        (anonymousBackground || (!this.backgroundAwaitingId && (matchesPin || matchesStream)))
+      ) {
         const closedEpoch = this.backgroundEpoch;
+        const completedId = promptId || this.backgroundStreamId || this.backgroundPromptId;
         this.backgroundTurn = false;
+        this.sawBackgroundReply = false;
         this.backgroundPromptId = null;
         this.backgroundStreamId = null;
         this.backgroundAwaitingId = false;
         this.backgroundEpoch = 0;
-        const release = finished && closedEpoch === this.activePromptEpoch;
-        if (release) this.releaseSettledPrompt();
+        if (completedId) this.rememberCompletedPrompt(completedId);
+        const release =
+          foregroundPending &&
+          finished &&
+          closedEpoch === this.activePromptEpoch &&
+          !this.livePromptId &&
+          !this.sawForegroundReply;
+        if (release) {
+          this.releaseSettledPrompt(
+            closedEpoch,
+            update.stopReason || update.stop_reason || "end_turn",
+          );
+        }
         // prompt() drops promptCount in a microtask. Emitting before that
         // still reports working, and the desktop turns the finished reply back on.
-        if (!release || this.promptCount === 0) this.emitActivity();
+        if (!this.promptCount || (foregroundPending && !release)) this.emitActivity();
       }
       return;
     }
     const synthetic = kind === "user_message_chunk" && update._meta?.syntheticPrompt === true;
+    if (
+      !hostTurn &&
+      kind === "user_message_chunk" &&
+      !synthetic &&
+      foregroundPending &&
+      !this.backgroundTurn &&
+      !this.livePromptId &&
+      promptId
+    ) {
+      this.livePromptId = promptId;
+    }
     const streamed = /^(agent_message_chunk|agent_thought_chunk|tool_call)$/.test(kind);
-    if (!hostTurn && (synthetic || (streamed && this.promptCount === 0))) {
+    const reply =
+      kind === "agent_message_chunk" && !!String(update.content?.text ?? update.text ?? "").trim();
+    if (
+      !hostTurn &&
+      !promptId &&
+      !this.backgroundTurn &&
+      foregroundPending &&
+      (!params?.sessionId || params.sessionId === this.sessionId) &&
+      reply
+    ) {
+      this.sawForegroundReply = true;
+    }
+    const backgroundId =
+      promptId &&
+      promptId !== this.livePromptId &&
+      (promptId === this.backgroundPromptId ||
+        promptId === this.backgroundStreamId ||
+        String(promptId).startsWith("task-completed") ||
+        (this.backgroundAwaitingId && this.backgroundEpoch === this.activePromptEpoch));
+    const foregroundStream =
+      !hostTurn && streamed && foregroundPending && promptId && !backgroundId;
+    if (foregroundStream && !this.hostPromptIds.has(promptId)) {
+      this.livePromptId = promptId;
+      if (reply) this.sawForegroundReply = true;
+    }
+    if (
+      !hostTurn &&
+      (synthetic || (streamed && !foregroundPending && (promptId || this.backgroundTurn)))
+    ) {
       const starting = !this.backgroundTurn;
       this.backgroundTurn = true;
       if (synthetic) {
+        this.sawBackgroundReply = false;
         this.backgroundPromptId = promptId || null;
         this.backgroundStreamId = promptId || null;
         this.backgroundAwaitingId = !promptId;
       } else if (promptId) {
+        if (this.backgroundStreamId && promptId !== this.backgroundStreamId)
+          this.sawBackgroundReply = false;
         this.backgroundPromptId = promptId;
         this.backgroundStreamId = promptId;
         this.backgroundAwaitingId = false;
       }
-      if (starting || (synthetic && this.promptCount > 0)) {
+      if (reply) this.sawBackgroundReply = true;
+      if (starting || (synthetic && foregroundPending)) {
         this.backgroundEpoch = this.activePromptEpoch;
       }
       if (starting || synthetic) this.emitActivity();
-    } else if (!hostTurn && this.backgroundTurn && promptId) {
+    } else if (!hostTurn && this.backgroundTurn && promptId && !foregroundStream) {
+      if (this.backgroundStreamId && promptId !== this.backgroundStreamId)
+        this.sawBackgroundReply = false;
       this.backgroundStreamId = promptId;
+      if (reply) this.sawBackgroundReply = true;
       if (this.backgroundAwaitingId || !this.backgroundPromptId) {
         this.backgroundPromptId = promptId;
         this.backgroundAwaitingId = false;
       }
+    }
+  }
+
+  rememberCompletedPrompt(promptId) {
+    this.completedPromptIds.add(promptId);
+    if (this.completedPromptIds.size > 128) {
+      this.completedPromptIds.delete(this.completedPromptIds.values().next().value);
     }
   }
 
@@ -557,9 +722,12 @@ class AcpClient extends EventEmitter {
     this.hydrateMode = false;
     this.requestModelId = null;
     this.backgroundTurn = false;
+    this.sawBackgroundReply = false;
     this.backgroundPromptId = null;
     this.backgroundStreamId = null;
     this.backgroundAwaitingId = false;
+    this.livePromptId = null;
+    this.completedPromptIds.clear();
     for (const [, p] of this.pending) {
       if (p.timer) clearTimeout(p.timer);
       p.reject(new Error("disposed"));
@@ -581,7 +749,12 @@ class AcpClient extends EventEmitter {
   request(method, params) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const entry = { resolve, reject, method };
+      const entry = {
+        resolve,
+        reject,
+        method,
+        promptEpoch: method === "session/prompt" ? this.activePromptEpoch : 0,
+      };
       this.pending.set(id, entry);
       if (!this.writeLine({ jsonrpc: "2.0", id, method, params })) {
         this.pending.delete(id);
@@ -591,9 +764,11 @@ class AcpClient extends EventEmitter {
       const idleMs =
         method === "session/prompt"
           ? 1_800_000
-          : /billing/i.test(String(method))
-            ? 15_000
-            : 180_000;
+          : /interject/i.test(String(method))
+            ? 20_000
+            : /billing/i.test(String(method))
+              ? 15_000
+              : 180_000;
       const hardMs = method === "session/prompt" ? 10_800_000 : idleMs;
       const started = Date.now();
       const arm = () => {
@@ -620,7 +795,7 @@ class AcpClient extends EventEmitter {
     if (!this.pending.delete(id)) return;
     if (entry.timer) clearTimeout(entry.timer);
     const method = entry.method || "request";
-    if (method === "session/prompt" && this._promptHadStream) {
+    if (method === "session/prompt" && entry.hadOutput) {
       this.log("[acp] session/prompt idle after stream, ending turn");
       entry.resolve({ stopReason: "end_turn", timedOut: true });
       return;
@@ -631,7 +806,10 @@ class AcpClient extends EventEmitter {
   bumpPendingPrompts() {
     this._promptHadStream = true;
     for (const [, p] of this.pending) {
-      if (p.method === "session/prompt" && typeof p.bump === "function") p.bump();
+      if (p.method === "session/prompt") {
+        p.hadOutput = true;
+        if (typeof p.bump === "function") p.bump();
+      }
     }
   }
 
@@ -651,13 +829,19 @@ class AcpClient extends EventEmitter {
       return;
     }
 
-    this.bumpPendingPrompts();
-
     if (msg.id != null && (msg.result !== undefined || msg.error !== undefined) && !msg.method) {
       const p = this.pending.get(msg.id);
       if (p) {
         this.pending.delete(msg.id);
         if (p.timer) clearTimeout(p.timer);
+        if (
+          p.method === "session/prompt" &&
+          p.promptEpoch === this.activePromptEpoch &&
+          this.livePromptId
+        ) {
+          this.rememberCompletedPrompt(this.livePromptId);
+          this.livePromptId = null;
+        }
         if (msg.error) p.reject(formatAcpError(msg.error));
         else p.resolve(msg.result);
       }
@@ -779,6 +963,7 @@ class AcpClient extends EventEmitter {
   routeSessionNotification(update, _params) {
     if (!update || this.hydrateMode) return;
     const kind = update.sessionUpdate || update.type;
+    if (kind === "turn_completed") this.trackTurnActivity(update, _params);
     if (kind === "diff_review") {
       this.emit("toolCallUpdate", {
         toolCallId: update.toolCallId || `diff-review-${Date.now()}`,
@@ -805,6 +990,15 @@ class AcpClient extends EventEmitter {
     if (usage) this.emit("usage", usage);
     const kind = update.sessionUpdate || update.type;
     const event = normalizeAcpUpdate(update);
+    const promptId =
+      update.prompt_id || update.promptId || params?._meta?.promptId || params?._meta?.prompt_id;
+    if (
+      promptId &&
+      this.completedPromptIds.has(promptId) &&
+      /^(agent_message_chunk|agent_thought_chunk|tool_call|tool_call_update)$/.test(kind)
+    ) {
+      return;
+    }
     const compactBlob = `${kind || ""} ${update.title || ""} ${update.kind || ""} ${update.message || ""} ${update.detail || ""}`;
     if (
       /session[_-]?compact|context[_-]?compact|compact(?:ing|ed|ion)?\s+context|\/compact\b|压缩(?:上下文|历史|对话|记忆)|正在压缩上下文/i.test(
@@ -825,6 +1019,29 @@ class AcpClient extends EventEmitter {
     }
 
     this.trackTurnActivity(update, params);
+    if (
+      kind === "user_message_chunk" &&
+      !update._meta?.syntheticPrompt &&
+      !update._meta?.hostTurn &&
+      this.promptCount > 0 &&
+      (!params?.sessionId || params.sessionId === this.sessionId)
+    ) {
+      // CLI has accepted the input. A process exit after this point must not
+      // automatically replay it, even if model output hasn't arrived yet.
+      this._promptHadStream = true;
+    }
+    if (
+      !update._meta?.hostTurn &&
+      ["assistant.chunk", "thought.chunk", "tool.start", "tool.update"].includes(event.type) &&
+      this.promptCount > 0 &&
+      (!promptId ||
+        promptId === this.livePromptId ||
+        (this.backgroundTurn &&
+          this.backgroundEpoch === this.activePromptEpoch &&
+          promptId === this.backgroundStreamId))
+    ) {
+      this.bumpPendingPrompts();
+    }
     if (event.type === "commands") {
       this.availableCommands = event.commands;
       this.emit("commands", event.commands);
@@ -854,7 +1071,8 @@ class AcpClient extends EventEmitter {
     const seen = new Set();
     const emitPath = (p, mime) => {
       if (!p || typeof p !== "string" || seen.has(p)) return;
-      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(p) || p.startsWith("//") || p.startsWith("\\\\")) return;
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(p) || p.startsWith("//") || p.startsWith("\\\\"))
+        return;
       if (!fs.existsSync(p)) return;
       seen.add(p);
       this.emit("mediaContent", { kind: "path", path: p, mimeType: mime || guessMime(p) });
@@ -883,16 +1101,6 @@ class AcpClient extends EventEmitter {
           }
         } else if (uri.startsWith("/")) emitPath(uri);
       }
-      if (typeof node.path === "string" && /\.(png|jpe?g|gif|webp|svg)$/i.test(node.path)) {
-        emitPath(node.path);
-      }
-      if (typeof node.text === "string") {
-        const paths = node.text.match(/\/[^\s"'`]+\.(?:png|jpe?g|gif|webp)/gi) || [];
-        for (const p of paths) emitPath(p);
-        const winPaths =
-          node.text.match(/[A-Za-z]:\\[^\r\n"'`<>|]+\.(?:png|jpe?g|gif|webp)/gi) || [];
-        for (const p of winPaths) emitPath(p);
-      }
       for (const v of Object.values(node)) walk(v, depth + 1);
     };
     walk(payload);
@@ -911,7 +1119,7 @@ class AcpClient extends EventEmitter {
     const { method, id, params } = msg;
     try {
       if (method === "fs/read_text_file") {
-        const filePath = params.path;
+        const filePath = resolveWorkspacePath(this.cwd, params.path);
         try {
           const content = await fs.promises.readFile(filePath, "utf8");
           this.respondOk(id, { content });
@@ -925,16 +1133,21 @@ class AcpClient extends EventEmitter {
         return;
       }
       if (method === "fs/write_text_file") {
-        await fs.promises.mkdir(path.dirname(params.path), { recursive: true });
-        await fs.promises.writeFile(params.path, params.content ?? "", "utf8");
+        const filePath = resolveWorkspacePath(this.cwd, params.path);
+        await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+        await fs.promises.writeFile(filePath, params.content ?? "", "utf8");
         this.respondOk(id, {});
         return;
       }
       if (method === "terminal/create") {
+        const cwd = resolveWorkspacePath(this.cwd, params.cwd || ".");
+        if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+          throw new Error(`工作目录不存在或无法访问：${cwd}`);
+        }
         const terminalId = `t-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const child = spawnShell(params.command, {
           shell: true,
-          cwd: params.cwd || this.cwd,
+          cwd,
           env: this.env,
         });
         const buf = { output: "", exitCode: null, child };
@@ -948,7 +1161,11 @@ class AcpClient extends EventEmitter {
           if (buf.output.length > 200_000) buf.output = buf.output.slice(-200_000);
         });
         child.on("close", (code) => {
-          buf.exitCode = code ?? 0;
+          if (buf.exitCode == null) buf.exitCode = code ?? 0;
+        });
+        child.on("error", (error) => {
+          buf.output += `\n${error.message}`;
+          buf.exitCode = 1;
         });
         this.respondOk(id, { terminalId });
         return;

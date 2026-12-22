@@ -166,61 +166,87 @@
     return { messages, unresolved };
   }
 
+  function userIndexAtOrBefore(list, userIndexes, mtimeMs) {
+    let chosen = -1;
+    for (let n = 0; n < userIndexes.length; n += 1) {
+      const index = userIndexes[n];
+      const at = parseSessionTs(list[index]?.createdAt || list[index]?.timestamp);
+      if (!Number.isFinite(at)) continue;
+      // The file is written as the message is sent, usually under a second later.
+      if (at <= mtimeMs + 2000) chosen = index;
+      else break;
+    }
+    return chosen;
+  }
+
   function mapAssetsToMessageIndex(listInput, imagesInput, sessionMeta, now = Date.now()) {
+    void sessionMeta;
+    void now;
     const list = Array.isArray(listInput) ? listInput : [];
     const images = Array.isArray(imagesInput) ? imagesInput : [];
-    const count = Math.max(1, list.length);
-    let start = parseSessionTs(sessionMeta?.createdAt);
-    let end = parseSessionTs(sessionMeta?.updatedAt);
-    if (!Number.isFinite(start) && images[0]?.mtimeMs) start = images[0].mtimeMs;
-    if (!Number.isFinite(end) && images[images.length - 1]?.mtimeMs)
-      end = images[images.length - 1].mtimeMs;
-    if (!Number.isFinite(start)) start = now - 3_600_000;
-    if (!Number.isFinite(end) || end <= start) end = start + 3_600_000;
-    const span = Math.max(1, end - start);
     const byIndex = new Map();
+    const userIndexes = [];
+    for (let i = 0; i < list.length; i += 1) {
+      if (list[i]?.role === "user") userIndexes.push(i);
+    }
+    if (!userIndexes.length) return byIndex;
 
     for (const asset of images) {
       let index = -1;
       const name = asset?.name || "";
-      const stem = name.replace(/\.\w+$/, "");
       if (name) {
-        for (let i = 0; i < list.length; i++) {
+        for (let i = 0; i < list.length; i += 1) {
           const text = list[i]?.text || "";
-          if (text.includes(name) || (stem && text.includes(stem))) {
+          if (text.includes(name)) {
             index = i;
             break;
           }
         }
       }
-      if (index < 0) {
-        const mtime = Number(asset?.mtimeMs) || start;
-        const fraction = Math.min(1, Math.max(0, (mtime - start) / span));
-        index = Math.min(count - 1, Math.max(0, Math.floor(fraction * count)));
-      }
       if (list[index]?.role !== "user") {
-        let pinned = -1;
-        for (let i = index; i >= 0; i--) {
-          if (list[i]?.role === "user") {
-            pinned = i;
-            break;
-          }
-        }
-        if (pinned < 0) {
-          for (let i = index + 1; i < list.length; i++) {
-            if (list[i]?.role === "user") {
-              pinned = i;
-              break;
-            }
-          }
-        }
-        if (pinned >= 0) index = pinned;
+        const mtime = Number(asset?.mtimeMs);
+        const byTime = Number.isFinite(mtime) ? userIndexAtOrBefore(list, userIndexes, mtime) : -1;
+        index = byTime >= 0 ? byTime : userIndexes[0];
       }
       if (list[index]?.role !== "user") continue;
       if (!byIndex.has(index)) byIndex.set(index, []);
       byIndex.get(index).push(asset);
     }
+    for (const group of byIndex.values()) {
+      group.sort((a, b) => (Number(a?.mtimeMs) || 0) - (Number(b?.mtimeMs) || 0));
+    }
     return byIndex;
+  }
+
+  function questionPreview(text) {
+    const lineBreak = String.fromCharCode(10);
+    const carriage = String.fromCharCode(13);
+    const raw = String(text || "")
+      .split(carriage)
+      .join("")
+      .trim();
+    if (!raw) return "";
+    const lines = raw
+      .split(lineBreak)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    const clipped = lines.join(lineBreak);
+    if (clipped.length <= 280) return clipped;
+    return clipped.slice(0, 280) + "…";
+  }
+
+  function userQuestionMarks(list) {
+    const rows = Array.isArray(list) ? list : [];
+    const marks = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      if (rows[index]?.role !== "user") continue;
+      marks.push({
+        index,
+        text: questionPreview(rows[index].text || rows[index].content || ""),
+      });
+    }
+    return marks;
   }
 
   global.GrokHistoryModel = {
@@ -228,7 +254,9 @@
     mergeRecoveredUserMessages,
     parseSessionTs,
     previousHistoryFrom,
+    questionPreview,
     sanitizeSessionUiPatch,
     tailHistoryFrom,
+    userQuestionMarks,
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

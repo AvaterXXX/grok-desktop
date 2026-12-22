@@ -1,0 +1,927 @@
+{
+  "commands": [
+    {
+      "name": "call",
+      "description": "按 ID 打开会话并发送消息",
+      "input": {
+        "hint": "<sessionId> 消息"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "session",
+      "titleZh": "调用会话",
+      "descZh": "按 ID 打开会话并发送消息"
+    },
+    {
+      "name": "clear",
+      "description": "等同新对话",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "session",
+      "titleZh": "清空会话",
+      "descZh": "等同新对话"
+    },
+    {
+      "name": "compact",
+      "description": "压缩历史以节省上下文",
+      "input": {
+        "hint": "可选：保留什么"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "session",
+      "titleZh": "压缩上下文",
+      "descZh": "压缩历史以节省上下文"
+    },
+    {
+      "name": "context",
+      "description": "上下文窗口与会话统计",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "session",
+      "titleZh": "上下文用量",
+      "descZh": "上下文窗口与会话统计"
+    },
+    {
+      "name": "copy",
+      "description": "复制最近助手回复",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "session",
+      "titleZh": "复制回复",
+      "descZh": "复制最近助手回复"
+    },
+    {
+      "name": "delete",
+      "description": "删除当前会话历史",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "session",
+      "titleZh": "删除会话",
+      "descZh": "删除当前会话历史"
+    },
+    {
+      "name": "export",
+      "description": "导出 Markdown 到文件",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "session",
+      "titleZh": "导出会话",
+      "descZh": "导出 Markdown 到文件"
+    },
+    {
+      "name": "fork",
+      "description": "从当前位置复制新会话",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "session",
+      "titleZh": "分叉会话",
+      "descZh": "从当前位置复制新会话"
+    },
+    {
+      "name": "home",
+      "description": "回到欢迎页",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "session",
+      "titleZh": "主页",
+      "descZh": "回到欢迎页"
+    },
+    {
+      "name": "info",
+      "description": "同 session-info",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "session",
+      "titleZh": "会话信息",
+      "descZh": "同 session-info"
+    },
+    {
+      "name": "new",
+      "description": "清空并开始新会话",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "session",
+      "titleZh": "新对话",
+      "descZh": "清空并开始新会话"
+    },
+    {
+      "name": "rename",
+      "description": "修改会话标题",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "session",
+      "titleZh": "重命名",
+      "descZh": "修改会话标题"
+    },
+    {
+      "name": "resume",
+      "description": "打开已保存会话",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "session",
+      "titleZh": "恢复会话",
+      "descZh": "打开已保存会话"
+    },
+    {
+      "name": "rewind",
+      "description": "回到更早一轮",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "session",
+      "titleZh": "回退",
+      "descZh": "回到更早一轮"
+    },
+    {
+      "name": "send-to",
+      "description": "向指定会话发送",
+      "input": {
+        "hint": "<sessionId> 消息"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "session",
+      "titleZh": "发到会话",
+      "descZh": "向指定会话发送"
+    },
+    {
+      "name": "session-info",
+      "description": "模型、轮次、上下文用量",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "session",
+      "titleZh": "会话信息",
+      "descZh": "模型、轮次、上下文用量"
+    },
+    {
+      "name": "undo",
+      "description": "回到更早一轮，同 rewind",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "session",
+      "titleZh": "撤销",
+      "descZh": "回到更早一轮，同 rewind"
+    },
+    {
+      "name": "always-approve",
+      "description": "跳过权限确认",
+      "input": {
+        "hint": "on|off"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "model",
+      "titleZh": "始终批准",
+      "descZh": "跳过权限确认"
+    },
+    {
+      "name": "auto",
+      "description": "安全操作自动批准",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "model",
+      "titleZh": "自动权限",
+      "descZh": "安全操作自动批准"
+    },
+    {
+      "name": "effort",
+      "description": "low / medium / high / xhigh",
+      "input": {
+        "hint": "high|medium|low"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "model",
+      "titleZh": "推理强度",
+      "descZh": "low / medium / high / xhigh"
+    },
+    {
+      "name": "model",
+      "description": "更换模型",
+      "input": {
+        "hint": "模型名"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "model",
+      "titleZh": "切换模型",
+      "descZh": "更换模型"
+    },
+    {
+      "name": "plan",
+      "description": "进入 Plan 模式",
+      "input": {
+        "hint": "可选说明"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "model",
+      "titleZh": "计划模式",
+      "descZh": "进入 Plan 模式"
+    },
+    {
+      "name": "view-plan",
+      "description": "打开当前计划",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "model",
+      "titleZh": "查看计划",
+      "descZh": "打开当前计划"
+    },
+    {
+      "name": "dream",
+      "description": "合并会话日志",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "memory",
+      "titleZh": "整理记忆",
+      "descZh": "合并会话日志"
+    },
+    {
+      "name": "flush",
+      "description": "保存当前会话要点",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "memory",
+      "titleZh": "立即写入记忆",
+      "descZh": "保存当前会话要点"
+    },
+    {
+      "name": "learn",
+      "description": "按你的习惯调优 Grok Build",
+      "input": {
+        "hint": "说明"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "memory",
+      "titleZh": "从轨迹学习",
+      "descZh": "按你的习惯调优 Grok Build"
+    },
+    {
+      "name": "learn-traces",
+      "description": "回顾并总结历史轨迹",
+      "input": {
+        "hint": "范围"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "memory",
+      "titleZh": "学习轨迹",
+      "descZh": "回顾并总结历史轨迹"
+    },
+    {
+      "name": "memory",
+      "description": "浏览/开关记忆",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "memory",
+      "titleZh": "记忆",
+      "descZh": "浏览/开关记忆"
+    },
+    {
+      "name": "remember",
+      "description": "立刻保存笔记",
+      "input": {
+        "hint": "笔记内容"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "memory",
+      "titleZh": "记住一条",
+      "descZh": "立刻保存笔记"
+    },
+    {
+      "name": "create-skill",
+      "description": "把一段流程做成 Skill",
+      "input": {
+        "hint": "描述"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "extensions",
+      "titleZh": "创建 Skill",
+      "descZh": "把一段流程做成 Skill"
+    },
+    {
+      "name": "hooks",
+      "description": "生命周期钩子",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "extensions",
+      "titleZh": "Hooks",
+      "descZh": "生命周期钩子"
+    },
+    {
+      "name": "marketplace",
+      "description": "浏览安装插件",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "extensions",
+      "titleZh": "插件市场",
+      "descZh": "浏览安装插件"
+    },
+    {
+      "name": "mcps",
+      "description": "MCP 配置",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "extensions",
+      "titleZh": "MCP 服务器",
+      "descZh": "MCP 配置"
+    },
+    {
+      "name": "plugins",
+      "description": "插件管理",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "extensions",
+      "titleZh": "插件",
+      "descZh": "插件管理"
+    },
+    {
+      "name": "skill-design-principles",
+      "description": "查看 Skill 编写规范",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "extensions",
+      "titleZh": "Skill 设计原则",
+      "descZh": "查看 Skill 编写规范"
+    },
+    {
+      "name": "skills",
+      "description": "Skills 列表",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "extensions",
+      "titleZh": "Skills",
+      "descZh": "Skills 列表"
+    },
+    {
+      "name": "tabbit",
+      "description": "打开 Tabbit 浏览器",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "extensions",
+      "titleZh": "Tabbit 浏览器",
+      "descZh": "打开 Tabbit 浏览器"
+    },
+    {
+      "name": "bundled:imagine",
+      "description": "文生图（内置）",
+      "input": {
+        "hint": "描述"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "media",
+      "titleZh": "生成图片",
+      "descZh": "文生图（内置）"
+    },
+    {
+      "name": "imagine",
+      "description": "文生图",
+      "input": {
+        "hint": "描述"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "media",
+      "titleZh": "生成图片",
+      "descZh": "文生图"
+    },
+    {
+      "name": "imagine-video",
+      "description": "文生视频",
+      "input": {
+        "hint": "描述"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "media",
+      "titleZh": "生成视频",
+      "descZh": "文生视频"
+    },
+    {
+      "name": "btw",
+      "description": "不打断主任务的追问",
+      "input": {
+        "hint": "问题"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "旁问",
+      "descZh": "不打断主任务的追问"
+    },
+    {
+      "name": "build-with-ai",
+      "description": "用 AI 驱动构建流程",
+      "input": {
+        "hint": "目标"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "AI 构建",
+      "descZh": "用 AI 驱动构建流程"
+    },
+    {
+      "name": "code-review",
+      "description": "审查当前变更",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "代码审查",
+      "descZh": "审查当前变更"
+    },
+    {
+      "name": "create-workflow",
+      "description": "新建一个 workflow",
+      "input": {
+        "hint": "描述"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "创建工作流",
+      "descZh": "新建一个 workflow"
+    },
+    {
+      "name": "deep-research",
+      "description": "后台调研",
+      "input": {
+        "hint": "主题"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "深度研究",
+      "descZh": "后台调研"
+    },
+    {
+      "name": "design",
+      "description": "产出设计/接口方案",
+      "input": {
+        "hint": "需求"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "设计",
+      "descZh": "产出设计/接口方案"
+    },
+    {
+      "name": "execute-plan",
+      "description": "按既有计划逐步执行",
+      "input": {
+        "hint": "计划"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "执行计划",
+      "descZh": "按既有计划逐步执行"
+    },
+    {
+      "name": "feedback",
+      "description": "发送会话反馈",
+      "input": {
+        "hint": "反馈文字"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "反馈",
+      "descZh": "发送会话反馈"
+    },
+    {
+      "name": "goal",
+      "description": "设置/查看/暂停自主目标",
+      "input": {
+        "hint": "目标 或 status"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "目标模式",
+      "descZh": "设置/查看/暂停自主目标"
+    },
+    {
+      "name": "implement",
+      "description": "按方案实现功能",
+      "input": {
+        "hint": "方案"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "实现",
+      "descZh": "按方案实现功能"
+    },
+    {
+      "name": "long-running-background-tasks",
+      "description": "管理后台运行的任务",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "长时后台任务",
+      "descZh": "管理后台运行的任务"
+    },
+    {
+      "name": "loop",
+      "description": "按间隔重复执行",
+      "input": {
+        "hint": "[间隔] 提示词"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "循环任务",
+      "descZh": "按间隔重复执行"
+    },
+    {
+      "name": "pr-babysit",
+      "description": "盯 PR 的 CI 与评审",
+      "input": {
+        "hint": "PR 标识"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "PR 守护",
+      "descZh": "盯 PR 的 CI 与评审"
+    },
+    {
+      "name": "review",
+      "description": "审查指定目标",
+      "input": {
+        "hint": "目标"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "审查",
+      "descZh": "审查指定目标"
+    },
+    {
+      "name": "workflow",
+      "description": "启动或管理 workflow",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "工作流",
+      "descZh": "启动或管理 workflow"
+    },
+    {
+      "name": "workflows",
+      "description": "查看进行中的 workflow",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "agent",
+      "titleZh": "工作流列表",
+      "descZh": "查看进行中的 workflow"
+    },
+    {
+      "name": "config-agents",
+      "description": "Agent 配置",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "配置 Agents",
+      "descZh": "Agent 配置"
+    },
+    {
+      "name": "cost",
+      "description": "查看额度与账单",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "费用",
+      "descZh": "查看额度与账单"
+    },
+    {
+      "name": "docs",
+      "description": "打开文档",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "文档",
+      "descZh": "打开文档"
+    },
+    {
+      "name": "doctor",
+      "description": "终端 / 剪贴板 / 沙箱检查",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "诊断",
+      "descZh": "终端 / 剪贴板 / 沙箱检查"
+    },
+    {
+      "name": "help",
+      "description": "帮助与配置说明",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "帮助",
+      "descZh": "帮助与配置说明"
+    },
+    {
+      "name": "import-claude",
+      "description": "导入 Claude Code 设置",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "导入 Claude",
+      "descZh": "导入 Claude Code 设置"
+    },
+    {
+      "name": "login",
+      "description": "登录 Grok",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "登录",
+      "descZh": "登录 Grok"
+    },
+    {
+      "name": "logout",
+      "description": "退出登录",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "登出",
+      "descZh": "退出登录"
+    },
+    {
+      "name": "personas",
+      "description": "Persona 管理",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "人设",
+      "descZh": "Persona 管理"
+    },
+    {
+      "name": "privacy",
+      "description": "隐私相关设置",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "隐私",
+      "descZh": "隐私相关设置"
+    },
+    {
+      "name": "release-notes",
+      "description": "查看版本说明",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "更新说明",
+      "descZh": "查看版本说明"
+    },
+    {
+      "name": "resume-claude",
+      "description": "把 Claude Code 会话迁移过来",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "从 Claude 恢复",
+      "descZh": "把 Claude Code 会话迁移过来"
+    },
+    {
+      "name": "resume-codex",
+      "description": "把 Codex 会话迁移过来",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "从 Codex 恢复",
+      "descZh": "把 Codex 会话迁移过来"
+    },
+    {
+      "name": "resume-cursor",
+      "description": "把 Cursor 会话迁移过来",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "从 Cursor 恢复",
+      "descZh": "把 Cursor 会话迁移过来"
+    },
+    {
+      "name": "settings",
+      "description": "打开设置",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": true,
+      "group": "system",
+      "titleZh": "设置",
+      "descZh": "打开设置"
+    },
+    {
+      "name": "status",
+      "description": "认证、模型、轮次、上下文",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "会话状态",
+      "descZh": "认证、模型、轮次、上下文"
+    },
+    {
+      "name": "statusline",
+      "description": "自定义状态栏内容",
+      "input": {
+        "hint": "配置"
+      },
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "状态栏",
+      "descZh": "自定义状态栏内容"
+    },
+    {
+      "name": "tutorial",
+      "description": "新手引导",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "教程",
+      "descZh": "新手引导"
+    },
+    {
+      "name": "usage",
+      "description": "查看额度与账单",
+      "input": null,
+      "_meta": null,
+      "isSkill": false,
+      "desktop": false,
+      "group": "system",
+      "titleZh": "额度用量",
+      "descZh": "查看额度与账单"
+    }
+  ],
+  "groups": {
+    "session": {
+      "titleZh": "会话",
+      "titleEn": "Session"
+    },
+    "model": {
+      "titleZh": "模型 / 模式",
+      "titleEn": "Model & mode"
+    },
+    "memory": {
+      "titleZh": "记忆",
+      "titleEn": "Memory"
+    },
+    "extensions": {
+      "titleZh": "扩展",
+      "titleEn": "Extensions"
+    },
+    "media": {
+      "titleZh": "媒体",
+      "titleEn": "Media"
+    },
+    "agent": {
+      "titleZh": "代理",
+      "titleEn": "Agent"
+    },
+    "system": {
+      "titleZh": "系统",
+      "titleEn": "System"
+    },
+    "skill": {
+      "titleZh": "Skills",
+      "titleEn": "Skills"
+    }
+  },
+  "order": [
+    "session",
+    "model",
+    "memory",
+    "extensions",
+    "media",
+    "agent",
+    "system",
+    "skill"
+  ]
+}

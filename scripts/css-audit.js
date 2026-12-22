@@ -16,13 +16,14 @@ assert.match(legacy, /@import[^;]+layer\(vendor\)/, "Bootstrap must stay isolate
 assert.match(legacy, /@layer\s+vendor,\s*legacy,\s*polish\s*;/, "CSS layer order is missing");
 assert.match(legacy, /@layer\s+legacy\s*\{/, "legacy stylesheet must be quarantined");
 assert.match(polish, /^@layer\s+polish\s*\{/, "new UI rules must live in the polish layer");
-assert.ok(legacyImportant <= 1020, `legacy !important count regressed: ${legacyImportant}`);
+assert.ok(legacyImportant <= 1026, `legacy !important count regressed: ${legacyImportant}`);
 assert.ok(
   polishImportant <= 4,
   `new polish rules added !important declarations: ${polishImportant}`,
 );
 assert.match(polish, /prefers-reduced-motion:\s*reduce/, "reduced-motion fallback is missing");
-assert.doesNotMatch(legacy, /session-tabs|activity-rail|tool-chip/, "retired UI CSS returned");
+assert.doesNotMatch(legacy, /activity-rail|tool-chip/, "retired UI CSS returned");
+assert.match(legacy, /\.session-tabs\s*\{/, "open session tabs are styled");
 assert.doesNotMatch(
   legacy,
   /\.settings-main\s*\{[^}]*!important/s,

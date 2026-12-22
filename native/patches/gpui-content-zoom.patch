@@ -1,0 +1,398 @@
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -738,6 +738,8 @@
+     }
+ 
+     pub(crate) fn clear(&mut self) {
++        #[cfg(any(test, feature = "test-support"))]
++        self.debug_bounds.clear();
+         self.element_states.clear();
+         self.accessed_element_states.clear();
+         self.mouse_listeners.clear();
+@@ -856,6 +858,7 @@
+     modifiers: Modifiers,
+     capslock: Capslock,
+     scale_factor: f32,
++    content_zoom: f32,
+     pub(crate) bounds_observers: SubscriberSet<(), AnyObserver>,
+     appearance: WindowAppearance,
+     pub(crate) appearance_observers: SubscriberSet<(), AnyObserver>,
+@@ -867,6 +870,7 @@
+     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
+     pub(crate) focus: Option<FocusId>,
+     focus_enabled: bool,
++    default_action_target: Option<FocusId>,
+     pending_input: Option<PendingInput>,
+     pending_modifier: ModifierState,
+     pub(crate) pending_input_observers: SubscriberSet<(), AnyObserver>,
+@@ -1239,6 +1243,7 @@
+             modifiers,
+             capslock,
+             scale_factor,
++            content_zoom: 1.0,
+             bounds_observers: SubscriberSet::new(),
+             appearance,
+             appearance_observers: SubscriberSet::new(),
+@@ -1250,6 +1255,7 @@
+             activation_observers: SubscriberSet::new(),
+             focus: None,
+             focus_enabled: true,
++            default_action_target: None,
+             pending_input: None,
+             pending_modifier: ModifierState::default(),
+             pending_input_observers: SubscriberSet::new(),
+@@ -1380,6 +1386,11 @@
+     pub fn focused(&self, cx: &App) -> Option<FocusHandle> {
+         self.focus
+             .and_then(|id| FocusHandle::for_id(id, &cx.focus_handles))
++    }
++
++    /// Route actions to this element when the window has no rendered focused element.
++    pub fn set_default_action_target(&mut self, handle: &FocusHandle) {
++        self.default_action_target = Some(handle.id);
+     }
+ 
+     /// Move focus to the element associated with the given [`FocusHandle`].
+@@ -1673,8 +1684,7 @@
+     }
+ 
+     fn bounds_changed(&mut self, cx: &mut App) {
+-        self.scale_factor = self.platform_window.scale_factor();
+-        self.viewport_size = self.platform_window.content_size();
++        self.update_content_viewport();
+         self.display_id = self.platform_window.display().map(|display| display.id());
+ 
+         self.refresh();
+@@ -1684,6 +1694,29 @@
+             .retain(&(), |callback| callback(self, cx));
+     }
+ 
++    fn update_content_viewport(&mut self) {
++        self.scale_factor = self.platform_window.scale_factor() * self.content_zoom;
++        self.viewport_size = self.platform_window.content_size();
++        self.viewport_size *= self.content_zoom.recip();
++        self.mouse_position = self.platform_window.mouse_position() / self.content_zoom;
++    }
++
++    /// Set a multiplier for client content, independent of the window's system DPI and bounds.
++    pub fn set_content_zoom(&mut self, factor: f32) {
++        if !(0.25..=5.0).contains(&factor) || self.content_zoom == factor {
++            return;
++        }
++        self.content_zoom = factor;
++        self.update_content_viewport();
++        self.refresh();
++        self.invalidate_character_coordinates();
++    }
++
++    /// Return the client content zoom multiplier.
++    pub fn content_zoom(&self) -> f32 {
++        self.content_zoom
++    }
++
+     /// Returns the bounds of the current window in the global coordinate space, which could span across multiple displays.
+     pub fn bounds(&self) -> Bounds<Pixels> {
+         self.platform_window.bounds()
+@@ -1715,6 +1748,28 @@
+     /// Returns the size of the drawable area within the window.
+     pub fn viewport_size(&self) -> Size<Pixels> {
+         self.viewport_size
++    }
++
++    /// Returns the space available to the root view, excluding the inspector dock.
++    pub fn root_viewport_size(&self) -> Size<Pixels> {
++        let mut size = self.viewport_size;
++        #[cfg(any(feature = "inspector", debug_assertions))]
++        if self.inspector.is_some() {
++            size.width -= self.inspector_width();
++        }
++        size
++    }
++
++    #[cfg(any(feature = "inspector", debug_assertions))]
++    fn inspector_width(&self) -> Pixels {
++        rems(30.0)
++            .to_pixels(self.rem_size())
++            .min(self.viewport_size.width * 0.4)
++    }
++
++    #[cfg(any(feature = "inspector", debug_assertions))]
++    pub(crate) fn has_inspector(&self) -> bool {
++        self.inspector.is_some()
+     }
+ 
+     /// Returns whether this window is focused by the operating system (receiving key events).
+@@ -1809,9 +1864,7 @@
+         self.platform_window.show_character_palette();
+     }
+ 
+-    /// The scale factor of the display associated with the window. For example, it could
+-    /// return 2.0 for a "retina" display, indicating that each logical pixel should actually
+-    /// be rendered as two pixels on screen.
++    /// The number of device pixels per content pixel, including display scale and content zoom.
+     pub fn scale_factor(&self) -> f32 {
+         self.scale_factor
+     }
+@@ -2014,30 +2067,14 @@
+         self.invalidator.set_phase(DrawPhase::Prepaint);
+         self.tooltip_bounds.take();
+ 
+-        let _inspector_width: Pixels = rems(30.0).to_pixels(self.rem_size());
+-        let root_size = {
+-            #[cfg(any(feature = "inspector", debug_assertions))]
+-            {
+-                if self.inspector.is_some() {
+-                    let mut size = self.viewport_size;
+-                    size.width = (size.width - _inspector_width).max(px(0.0));
+-                    size
+-                } else {
+-                    self.viewport_size
+-                }
+-            }
+-            #[cfg(not(any(feature = "inspector", debug_assertions)))]
+-            {
+-                self.viewport_size
+-            }
+-        };
++        let root_size = self.root_viewport_size();
+ 
+         // Layout all root elements.
+         let mut root_element = self.root.as_ref().unwrap().clone().into_any();
+         root_element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
+ 
+         #[cfg(any(feature = "inspector", debug_assertions))]
+-        let inspector_element = self.prepaint_inspector(_inspector_width, cx);
++        let inspector_element = self.prepaint_inspector(self.inspector_width(), cx);
+ 
+         let mut sorted_deferred_draws =
+             (0..self.next_frame.deferred_draws.len()).collect::<SmallVec<[_; 8]>>();
+@@ -3578,7 +3615,29 @@
+ 
+     /// Dispatch a mouse or keyboard event on the window.
+     #[profiling::function]
+-    pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
++    pub fn dispatch_event(&mut self, mut event: PlatformInput, cx: &mut App) -> DispatchEventResult {
++        if self.content_zoom != 1.0 {
++            let zoom = self.content_zoom;
++            let position = match &mut event {
++                PlatformInput::MouseMove(event) => Some(&mut event.position),
++                PlatformInput::MouseDown(event) => Some(&mut event.position),
++                PlatformInput::MouseUp(event) => Some(&mut event.position),
++                PlatformInput::MouseExited(event) => Some(&mut event.position),
++                PlatformInput::ScrollWheel(event) => {
++                    if let crate::ScrollDelta::Pixels(delta) = &mut event.delta {
++                        *delta = *delta / zoom;
++                    }
++                    Some(&mut event.position)
++                }
++                PlatformInput::FileDrop(FileDropEvent::Entered { position, .. }
++                    | FileDropEvent::Pending { position }
++                    | FileDropEvent::Submit { position }) => Some(position),
++                _ => None,
++            };
++            if let Some(position) = position {
++                *position = *position / zoom;
++            }
++        }
+         self.last_input_timestamp.set(Instant::now());
+         // Handlers may set this to false by calling `stop_propagation`.
+         cx.propagate_event = true;
+@@ -3980,13 +4039,11 @@
+     }
+ 
+     fn focus_node_id_in_rendered_frame(&self, focus_id: Option<FocusId>) -> DispatchNodeId {
++        let tree = &self.rendered_frame.dispatch_tree;
+         focus_id
+-            .and_then(|focus_id| {
+-                self.rendered_frame
+-                    .dispatch_tree
+-                    .focusable_node_id(focus_id)
+-            })
+-            .unwrap_or_else(|| self.rendered_frame.dispatch_tree.root_node_id())
++            .and_then(|id| tree.focusable_node_id(id))
++            .or_else(|| self.default_action_target.and_then(|id| tree.focusable_node_id(id)))
++            .unwrap_or_else(|| tree.root_node_id())
+     }
+ 
+     fn dispatch_action_on_node(
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -940,7 +940,14 @@
+ 
+     fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
+         self.cx
+-            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx))
++            .update(|window, cx| {
++                self.handler
++                    .bounds_for_range(range_utf16, window, cx)
++                    .map(|mut bounds| {
++                        bounds *= window.content_zoom();
++                        bounds
++                    })
++            })
+             .ok()
+             .flatten()
+     }
+@@ -965,12 +972,18 @@
+             window,
+             cx,
+         )
++        .map(|mut bounds| {
++            bounds *= window.content_zoom();
++            bounds
++        })
+     }
+ 
+     #[allow(unused)]
+     pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
+         self.cx
+-            .update(|window, cx| self.handler.character_index_for_point(point, window, cx))
++            .update(|window, cx| {
++                self.handler.character_index_for_point(point / window.content_zoom(), window, cx)
++            })
+             .ok()
+             .flatten()
+     }
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -359,13 +359,17 @@
+                 let inspector_id;
+                 #[cfg(any(feature = "inspector", debug_assertions))]
+                 {
+-                    inspector_id = self.element.source_location().map(|source| {
+-                        let path = crate::InspectorElementPath {
+-                            global_id: GlobalElementId(window.element_id_stack.clone()),
+-                            source_location: source,
+-                        };
+-                        window.build_inspector_element_id(path)
+-                    });
++                    inspector_id = if window.has_inspector() {
++                        self.element.source_location().map(|source| {
++                            let path = crate::InspectorElementPath {
++                                global_id: GlobalElementId(window.element_id_stack.clone()),
++                                source_location: source,
++                            };
++                            window.build_inspector_element_id(path)
++                        })
++                    } else {
++                        None
++                    };
+                 }
+                 #[cfg(not(any(feature = "inspector", debug_assertions)))]
+                 {
+--- a/src/elements/img.rs
++++ b/src/elements/img.rs
+@@ -334,6 +334,24 @@
+ 
+                             let image_size = data.render_size(frame_index);
+                             style.aspect_ratio = Some(image_size.width / image_size.height);
++
++                            // Apply absolute thumbnail limits with a single scale factor.
++                            if matches!(style.size.width, Length::Auto)
++                                && matches!(style.size.height, Length::Auto)
++                                && matches!(self.style.object_fit, ObjectFit::Contain)
++                            {
++                                let scale_limit = |limit: Length, intrinsic: Pixels| match limit {
++                                    Length::Definite(DefiniteLength::Absolute(limit)) => {
++                                        limit.to_pixels(window.rem_size()) / intrinsic
++                                    }
++                                    _ => 1.0,
++                                };
++                                let scale = 1.0_f32
++                                    .min(scale_limit(style.max_size.width, image_size.width))
++                                    .min(scale_limit(style.max_size.height, image_size.height));
++                                style.size.width = Length::Definite((image_size.width * scale).into());
++                                style.size.height = Length::Definite((image_size.height * scale).into());
++                            }
+ 
+                             if let Length::Auto = style.size.width {
+                                 style.size.width = match style.size.height {
+--- a/src/text_system/line_layout.rs
++++ b/src/text_system/line_layout.rs
+@@ -135,6 +135,7 @@
+         let mut first_non_whitespace_ix = None;
+         let mut last_candidate_ix = None;
+         let mut last_candidate_x = px(0.);
++        let mut last_legal_boundary = None;
+         let mut last_boundary = WrapBoundary {
+             run_ix: 0,
+             glyph_ix: 0,
+@@ -164,16 +165,14 @@
+ 
+             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
+             // but there are some differences, so we have to duplicate the code here.
+-            if LineWrapper::is_word_char(ch) {
+-                if prev_ch == ' ' && ch != ' ' && first_non_whitespace_ix.is_some() {
++            if can_start_wrapped_line(ch) {
++                last_legal_boundary = Some((boundary, x));
++                if (!LineWrapper::is_word_char(ch) || prev_ch == ' ')
++                    && first_non_whitespace_ix.is_some()
++                {
+                     last_candidate_ix = Some(boundary);
+                     last_candidate_x = x;
+                 }
+-            } else {
+-                if ch != ' ' && first_non_whitespace_ix.is_some() {
+-                    last_candidate_ix = Some(boundary);
+-                    last_candidate_x = x;
+-                }
+             }
+ 
+             if ch != ' ' && first_non_whitespace_ix.is_none() {
+@@ -183,28 +182,41 @@
+             let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
+             let width = next_x - last_boundary_x;
+ 
+-            if width > wrap_width && boundary > last_boundary {
+-                // When used line_clamp, we should limit the number of lines.
+-                if let Some(max_lines) = max_lines
+-                    && boundaries.len() >= max_lines - 1
+-                {
+-                    break;
++            if width > wrap_width && boundary > last_boundary && !ch.is_whitespace() {
++                let next_boundary = last_candidate_ix.take()
++                    .map(|candidate| (candidate, last_candidate_x))
++                    .filter(|(candidate, _)| *candidate > last_boundary)
++                    .or_else(|| last_legal_boundary.filter(|(candidate, _)| *candidate > last_boundary));
++
++                if let Some((next_boundary, next_x)) = next_boundary {
++                    // When used line_clamp, we should limit the number of lines.
++                    if let Some(max_lines) = max_lines
++                        && boundaries.len() >= max_lines - 1
++                    {
++                        break;
++                    }
++                    last_boundary = next_boundary;
++                    last_boundary_x = next_x;
++                    boundaries.push(last_boundary);
+                 }
+-
+-                if let Some(last_candidate_ix) = last_candidate_ix.take() {
+-                    last_boundary = last_candidate_ix;
+-                    last_boundary_x = last_candidate_x;
+-                } else {
+-                    last_boundary = boundary;
+-                    last_boundary_x = x;
+-                }
+-                boundaries.push(last_boundary);
+             }
+             prev_ch = ch;
+         }
+ 
+         boundaries
+     }
++}
++
++// Closing punctuation stays with the preceding text at soft line breaks.
++fn can_start_wrapped_line(ch: char) -> bool {
++    !ch.is_whitespace()
++        && !matches!(
++            ch,
++            '、' | '。' | '，' | '．' | '！' | '？' | '：' | '；' | '）' | '］' | '｝'
++                | '〕' | '〉' | '》' | '」' | '』' | '】' | '〗' | '〙' | '〛' | '’' | '”'
++                | '…' | '‥' | '％' | '‰' | '»' | '›'
++                | ',' | '.' | '!' | '?' | ':' | ';' | ')' | ']' | '}'
++        )
+ }
+ 
+ /// A line of text that has been wrapped to fit a given width

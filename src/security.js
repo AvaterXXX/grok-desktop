@@ -262,6 +262,16 @@ function validateIpcRequest(channel, args = []) {
       if (payload.cwd) normalizeAbsolutePath(payload.cwd, "cwd");
       break;
     }
+    case "session:interject": {
+      const payload = validateObjectSessionId(first);
+      boundedString(payload.text || "", {
+        label: "text",
+        max: 2 * 1024 * 1024,
+        allowEmpty: false,
+        trim: true,
+      });
+      break;
+    }
     case "session:prompt": {
       const payload = validateObjectSessionId(first);
       boundedString(payload.text || "", { label: "text", max: 2 * 1024 * 1024 });

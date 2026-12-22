@@ -38,7 +38,11 @@
       running,
       done,
       failed: cancelled || failed,
-      label: cancelled ? (pick(locale, "Cancelled", "已取消")) : failed ? (pick(locale, "Failed", "失败")) : "",
+      label: cancelled
+        ? pick(locale, "Cancelled", "已取消")
+        : failed
+          ? pick(locale, "Failed", "失败")
+          : "",
     };
   }
 
@@ -47,12 +51,59 @@
     return running > 0 || failed > 0;
   }
 
+  function isByteList(value) {
+    if (!Array.isArray(value) || !value.length) return false;
+    for (let i = 0; i < value.length; i += 1) {
+      const n = value[i];
+      if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+    }
+    return true;
+  }
+
+  function decodeByteList(bytes) {
+    const cap = 65536;
+    const slice = bytes.length > cap ? bytes.slice(0, cap) : bytes;
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(Uint8Array.from(slice));
+    return bytes.length > slice.length ? text + "\n…" : text;
+  }
+
+  const STREAM_TEXT_KEYS = new Set(["stdout", "stderr", "output"]);
+
+  function decodeToolBytes(value) {
+    if (!value || typeof value !== "object") return value;
+    if (value.type === "Buffer" && isByteList(value.data)) return decodeByteList(value.data);
+    if (Array.isArray(value)) return value.map((item) => decodeToolBytes(item));
+    const out = {};
+    for (const key of Object.keys(value)) {
+      const child = value[key];
+      if (STREAM_TEXT_KEYS.has(key) && isByteList(child)) out[key] = decodeByteList(child);
+      else if (child && typeof child === "object") out[key] = decodeToolBytes(child);
+      else out[key] = child;
+    }
+    return out;
+  }
+
   function stringifyDetail(value) {
     if (typeof value === "string") return value;
+    const decoded = decodeToolBytes(value);
+    if (typeof decoded === "string") return decoded;
+    if (decoded && typeof decoded === "object" && !Array.isArray(decoded)) {
+      const streams = [];
+      const rest = {};
+      for (const key of Object.keys(decoded)) {
+        if (STREAM_TEXT_KEYS.has(key) && typeof decoded[key] === "string")
+          streams.push(decoded[key]);
+        else rest[key] = decoded[key];
+      }
+      if (streams.length) {
+        const head = Object.keys(rest).length ? JSON.stringify(rest, null, 2) : "";
+        return [head, ...streams].filter(Boolean).join("\n");
+      }
+    }
     try {
-      return JSON.stringify(value, null, 2);
+      return JSON.stringify(decoded, null, 2);
     } catch {
-      return String(value);
+      return String(decoded);
     }
   }
 
@@ -266,7 +317,6 @@
     normalizeDiffPath,
     shortTargetLabel,
     toolPreviewLine,
+    decodeToolBytes,
   };
 });
-
-

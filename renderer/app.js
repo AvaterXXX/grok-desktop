@@ -11,6 +11,8 @@ const {
   mapAssetsToMessageIndex,
   mergeRecoveredUserMessages,
   previousHistoryFrom,
+  questionPreview,
+  userQuestionMarks,
   sanitizeSessionUiPatch,
   tailHistoryFrom,
 } = globalThis.GrokHistoryModel;
@@ -209,6 +211,8 @@ const ui = {
   pinnedPrompt: $("pinned-prompt"),
   pinnedPromptBtn: $("pinned-prompt-btn"),
   pinnedPromptText: $("pinned-prompt-text"),
+  questionRail: $("question-rail"),
+  questionTip: $("question-tip"),
   input: $("input"),
   send: $("btn-send"),
   cancel: $("btn-cancel"),
@@ -538,6 +542,7 @@ function applyLocale(loc, { persist } = {}) {
   try { refreshProxyUi(); } catch { /* locale refresh */ }
   try { if (lastCliDiag) renderCliHealth(lastCliDiag); } catch { /* locale refresh */ }
   try { applyWallpaper(); } catch { /* locale refresh */ }
+  renderSessionTabs();
   if (ui.status) {
     ui.status.textContent = localizeStatus(ui.status.dataset.state, ui.status.dataset.detail || "");
   }
@@ -827,7 +832,7 @@ function markRunStart(sid, opts = {}) {
     st0.runLineAt = Date.now();
     if (opts.compact) st0.compacting = true;
   }
-  const line = opts.line || (opts.compact ? compactStatusLine() : (uiText("Thinking…", "正在思考")));
+  const line = opts.line || (opts.compact ? compactStatusLine() : t("run.thinking"));
   if (sid === activeId) {
     paintRunStatus(line);
     if (opts.compact) setStatus("working", line);
@@ -1028,6 +1033,18 @@ function sessionVisuallyBusy(id) {
   return workingSessions.has(id) || promptInFlight.has(id);
 }
 
+function finishPromptActivity(id, reportedBackgroundBusy) {
+  const st = ensureSessionUi(id);
+  // A status event can be newer than the snapshot returned by the prompt IPC.
+  const backgroundBusy = !st.stopped && !!(st.backgroundBusy ?? reportedBackgroundBusy);
+  st.agentBusy = backgroundBusy;
+  st.replyIdle = !backgroundBusy;
+  promptInFlight.delete(id);
+  if (backgroundBusy) workingSessions.add(id);
+  else workingSessions.delete(id);
+  return backgroundBusy;
+}
+
 function waitSidBusy(id) {
   return sessionVisuallyBusy(id);
 }
@@ -1123,7 +1140,7 @@ function clearTypingWait(sid) {
 }
 
 function shortPath(p) {
-  if (!p) return "未选择工作目录";
+  if (!p) return t("chat.noCwd");
   if (p.startsWith("/home/")) {
     const rest = p.slice(6);
     const i = rest.indexOf("/");
@@ -1226,8 +1243,9 @@ function refreshSendButtonState() {
   if (ui.send) {
     if (agentBusy && hasContent) {
       ui.send.disabled = false;
-      ui.send.title = "加入队列";
-      ui.send.setAttribute("aria-label", "加入队列");
+      const steerText = !pendingImages.length && !pendingFiles.length && !!ui.input?.value?.trim();
+      ui.send.title = steerText ? "加入当前任务" : "加入队列";
+      ui.send.setAttribute("aria-label", steerText ? "加入当前任务" : "加入队列");
       ui.send.classList.add("queue-mode");
       ui.send.classList.remove("stop-mode", "insert-ready");
     } else if (agentBusy) {
@@ -1249,7 +1267,10 @@ function refreshSendButtonState() {
   }
   if (ui.input) {
     if (agentBusy && hasContent) {
-      ui.input.placeholder = "生成中… Enter 加入队列，清空输入后点方块停止";
+      const steerText = !pendingImages.length && !pendingFiles.length;
+      ui.input.placeholder = steerText
+        ? "生成中… Enter 加入当前任务，清空后点方块停止"
+        : "生成中… 图片和文件会排队，这轮结束后发送";
     } else if (agentBusy) {
       ui.input.placeholder = "生成中… 点停止可中断，输入后按钮变发送";
     } else if (composerMode === "plan") {
@@ -1290,11 +1311,12 @@ function composerInteractive(sessionId = activeId) {
 }
 
 /**
- * 任务进行中：Enter → 只排队（不打断）。
- * 点排队气泡上的「引导」→ 打断并立刻发送。
+ * 任务进行中：纯文字 Enter 走引导，加进当前回合，不取消。
+ * 图片和文件仍排队。队列上的「插队」才打断并立刻发送。
  */
-function enqueueFollowUp({ text, images, files, displayText = null }) {
-  if (!activeId) return false;
+function enqueueFollowUp({ text, images, files, displayText = null, sessionId = null }) {
+  const sid = sessionId || activeId;
+  if (!sid) return false;
   const item = {
     text: text || "",
     displayText: displayText != null ? displayText : text || "",
@@ -1303,12 +1325,16 @@ function enqueueFollowUp({ text, images, files, displayText = null }) {
   };
   if (!item.text && !item.images.length && !item.files.length) return false;
   if (!item.id) item.id = `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  messageQueue.push(item);
-  const st = ensureSessionUi(activeId);
-  st.messageQueue = messageQueue.slice();
-  rerenderQueuedTurns();
-  updateLiveStrip();
-  refreshSendButtonState();
+  const st = ensureSessionUi(sid);
+  const q = (sid === activeId ? messageQueue : (st.messageQueue || [])).slice();
+  q.push(item);
+  st.messageQueue = q.slice();
+  if (sid === activeId) {
+    messageQueue = q;
+    rerenderQueuedTurns();
+    updateLiveStrip();
+    refreshSendButtonState();
+  }
   return true;
 }
 
@@ -1348,7 +1374,7 @@ function rerenderQueuedTurns() {
     ico.textContent = "↵";
     const shown = (item.displayText != null && item.displayText !== ""
       ? item.displayText
-      : item.text) || (item.images?.length ? "（图片）" : "（附件）");
+      : item.text) || t(item.images?.length ? "preview.imageOnly" : "preview.fileOnly");
     const tx = document.createElement("span");
     tx.className = "queue-row-msg";
     tx.textContent = String(shown).replace(/\s+/g, " ").trim();
@@ -1359,15 +1385,15 @@ function rerenderQueuedTurns() {
       e.stopPropagation();
       startQueueEdit(idx, tx);
     };
-    tx.title = String(shown) + " · 点击编辑";
+    tx.title = String(shown) + " · " + t("queue.clickEdit");
 
     const actions = document.createElement("div");
     actions.className = "queue-row-actions";
     const edit = document.createElement("button");
     edit.type = "button";
     edit.className = "queue-edit";
-    edit.textContent = "编辑";
-    edit.title = "改这条排队消息";
+    edit.textContent = t("queue.edit");
+    edit.title = t("queue.editHint");
     edit.onclick = (e) => {
       e.stopPropagation();
       startQueueEdit(idx);
@@ -1375,7 +1401,7 @@ function rerenderQueuedTurns() {
     const steer = document.createElement("button");
     steer.type = "button";
     steer.className = "queue-steer";
-    steer.textContent = "插队";
+    steer.textContent = t("queue.interrupt");
     steer.title = "打断当前任务，立刻发送这条";
     steer.onclick = (e) => {
       e.stopPropagation();
@@ -1384,7 +1410,7 @@ function rerenderQueuedTurns() {
     const del = document.createElement("button");
     del.type = "button";
     del.className = "queue-del";
-    del.textContent = "删除";
+    del.textContent = t("queue.remove");
     del.title = "从队列去掉";
     del.onclick = (e) => {
       e.stopPropagation();
@@ -1506,14 +1532,14 @@ function updateLiveStripDurationOnly() {
     ui.stripDuration.classList.remove("hidden");
     ui.stripDurSep.classList.remove("hidden");
     ui.stripDuration.textContent = uiText(`⏱ ${clock}`, `⏱ ${clock}`);
-    ui.stripDuration.title = uiText("Processing time", "本次处理时长");
+    ui.stripDuration.title = t("chat.processingTime");
     ui.stripDuration.classList.add("is-live");
   } else if (activeId && lastRunDurationMs.has(activeId)) {
     const d = formatDuration(lastRunDurationMs.get(activeId));
     ui.stripDuration.classList.remove("hidden");
     ui.stripDurSep.classList.remove("hidden");
-    ui.stripDuration.textContent = uiText(`Done ${d}`, `用时 ${d}`);
-    ui.stripDuration.title = uiText("Last run duration", "上次处理时长");
+    ui.stripDuration.textContent = t("chat.elapsed", { duration: d });
+    ui.stripDuration.title = t("chat.lastRunDuration");
     ui.stripDuration.classList.remove("is-live");
   } else {
     ui.stripDuration.classList.add("hidden");
@@ -1540,12 +1566,10 @@ function updateLiveStripSpeedOnly() {
   }
   ui.stripSpeed.classList.remove("hidden");
   ui.stripSpeedSep.classList.remove("hidden");
-  ui.stripSpeed.textContent = uiText(`~${label}`, `约 ${label}`);
-  ui.stripSpeed.title = [
-    (uiText("This conversation averages ", "本对话平均 ")) + label,
-    "按模型时间计：" + formatTokens(speed.generated) + " token · " + formatDuration(speed.ms || 0),
-    "统计 " + speed.calls + " 次模型调用 · 含思考 token",
-  ].join("\n");
+  ui.stripSpeed.textContent = t("chat.approxSpeed", { speed: label });
+  ui.stripSpeed.title = t("chat.averageSpeed", {
+    speed: label, tokens: formatTokens(speed.generated), duration: formatDuration(speed.ms || 0), n: speed.calls,
+  });
 }
 
 /** Cache the measured speed on the session so switching tabs is instant. */
@@ -1585,7 +1609,7 @@ function updateLiveStrip() {
   if (ui.stripQueue) {
     if (messageQueue.length) {
       ui.stripQueue.classList.remove("hidden");
-      ui.stripQueue.textContent = `队列 ${messageQueue.length}`;
+      ui.stripQueue.textContent = t("chat.queueCount", { n: messageQueue.length });
     } else {
       ui.stripQueue.classList.add("hidden");
     }
@@ -1963,6 +1987,7 @@ function addOpenTab(sessionId) {
   if (!sessionId) return;
   if (!openTabs.includes(sessionId)) openTabs.push(sessionId);
   schedulePersistTabs();
+  renderSessionTabs();
 }
 
 function removeOpenTab(sessionId) {
@@ -1972,6 +1997,7 @@ function removeOpenTab(sessionId) {
   workingSessions.delete(sessionId);
   liveAgents.delete(sessionId);
   schedulePersistTabs();
+  renderSessionTabs();
 }
 
 /** Debounced write of open tabs + last active session to desktop settings. */
@@ -2162,6 +2188,104 @@ function sessionTabTitle(id) {
   return s?.title || id.slice(0, 8);
 }
 
+function sessionTabHint(id) {
+  const title = sessionTabTitle(id);
+  const row = sessions.find((item) => item.id === id);
+  const cwd = (id === activeId && activeMeta?.cwd) || sessionUi.get(id)?.meta?.cwd || row?.cwd || "";
+  return cwd ? title + "\n" + cwd : title;
+}
+
+async function closeOpenTab(id) {
+  if (!id || !openTabs.includes(id)) return;
+  try {
+    await grokDesktop.closeAgent?.(id);
+  } catch {
+    /* the tab still closes when the agent is already gone */
+  }
+  const wasActive = activeId === id;
+  if (wasActive) {
+    stashComposer(id);
+    const st = sessionUi.get(id);
+    if (typeof st?._flushDesktopUi === "function") st._flushDesktopUi();
+  }
+  removeOpenTab(id);
+  if (!wasActive) return;
+  const next = openTabs[0];
+  if (next) void selectSession(next);
+  else showWelcome();
+}
+
+function revealSessionTab(host) {
+  const tab = host.querySelector(".session-tab.active");
+  if (!tab) return;
+  const left = tab.offsetLeft;
+  const right = left + tab.offsetWidth;
+  const view = host.clientWidth;
+  if (right > host.scrollLeft + view) host.scrollLeft = right - view;
+  else if (left < host.scrollLeft) host.scrollLeft = left;
+}
+
+function renderSessionTabs() {
+  const host = $("session-tabs");
+  if (!host) return;
+  const ids = openTabs.filter(Boolean);
+  const nl = String.fromCharCode(10);
+  const sig = ids.map((id) => (id === activeId ? "1" : "0") + "\t" + id + "\t" + sessionTabTitle(id)).join(nl) + nl + t("nav.closeTab") + "\t" + t("chat.welcomeTitle");
+  if (host.dataset.sig === sig) {
+    revealSessionTab(host);
+    return;
+  }
+  host.dataset.sig = sig;
+  host.replaceChildren();
+  if (!host.dataset.wired) {
+    host.dataset.wired = "1";
+    host.addEventListener("wheel", (event) => {
+      if (host.scrollWidth <= host.clientWidth) return;
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      host.scrollLeft += event.deltaY;
+      event.preventDefault();
+    }, { passive: false });
+  }
+  if (!ids.length) {
+    const empty = document.createElement("div");
+    empty.className = "session-tab-empty";
+    empty.textContent = t("chat.welcomeTitle");
+    host.appendChild(empty);
+    return;
+  }
+  for (const id of ids) {
+    const tab = document.createElement("div");
+    tab.className = "session-tab" + (id === activeId ? " active" : "");
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", id === activeId ? "true" : "false");
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "session-tab-main";
+    open.title = sessionTabHint(id);
+    const label = document.createElement("span");
+    label.className = "session-tab-label";
+    label.textContent = sessionTabTitle(id);
+    open.appendChild(label);
+    open.addEventListener("click", () => {
+      if (id !== activeId) void selectSession(id);
+    });
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "session-tab-close";
+    close.textContent = "×";
+    close.title = t("nav.closeTab");
+    close.setAttribute("aria-label", t("nav.closeTab"));
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void closeOpenTab(id);
+    });
+    tab.appendChild(open);
+    tab.appendChild(close);
+    host.appendChild(tab);
+  }
+  revealSessionTab(host);
+}
+
 /** Ctrl/Cmd+Tab cycle open session tabs */
 function cycleTab(dir = 1) {
   if (openTabs.length < 2) return;
@@ -2172,6 +2296,7 @@ function cycleTab(dir = 1) {
 
 /** User wants stick-to-bottom while streaming (false after scroll-up). */
 let threadFollowBottom = true;
+let suppressFollowPin = false;
 let threadScrollWired = false;
 let threadUserScrolling = false;
 
@@ -2250,6 +2375,13 @@ function wireThreadScrollFollow() {
     "scroll",
     () => {
       if (pinThreadToBottom._locking) return;
+      if (suppressFollowPin) {
+        threadFollowBottom = false;
+        updateJumpToLatest();
+        refreshPinnedPrompt();
+        hideQuestionTip();
+        return;
+      }
       if (threadUserScrolling) {
         threadFollowBottom = isThreadNearBottom();
       } else if (isThreadNearBottom()) {
@@ -2259,6 +2391,7 @@ function wireThreadScrollFollow() {
       }
       updateJumpToLatest();
       refreshPinnedPrompt();
+      hideQuestionTip();
       if (el.scrollTop <= 24) queueEarlierHistoryPage();
     },
     { passive: true },
@@ -2270,7 +2403,7 @@ function wireThreadScrollFollow() {
 
   try {
     const ro = new ResizeObserver(() => {
-      if (threadFollowBottom) pinThreadToBottom();
+      if (threadFollowBottom && !suppressFollowPin) pinThreadToBottom();
       else updateJumpToLatest();
       refreshPinnedPrompt();
     });
@@ -2682,6 +2815,8 @@ function cancelReplySettle(sid) {
 
 function wakeVisibleRun(sid) {
   const st = ensureSessionUi(sid);
+  // Rendering a queued fragment after a terminal status must not reopen the turn.
+  if (st.stopped || (!st.agentBusy && !promptInFlight.has(sid))) return;
   st.replyIdle = false;
   workingSessions.add(sid);
   if (!runStartedAt.has(sid)) {
@@ -4054,13 +4189,11 @@ function renderGoalSummary(container, info) {
   box.className = "plan-goal-summary";
   const status = document.createElement("div");
   status.className = "plan-goal-status";
-  status.textContent = info?.paused
-    ? (uiText("Goal paused", "目标已暂停"))
-    : (uiText("Goal in progress", "目标执行中"));
+  status.textContent = t(info?.paused ? "chat.goalPaused" : "chat.goalInProgress");
   const objective = document.createElement("div");
   objective.className = "plan-goal-objective";
   objective.textContent =
-    info?.objective || info?.label || (uiText("Current goal", "当前目标"));
+    info?.objective || info?.label || t("chat.currentGoal");
   box.append(status, objective);
   container.appendChild(box);
 }
@@ -4516,6 +4649,7 @@ function showSettingsPanel(id) {
   if (settingsPanel === "mcp") void fillSettingsMcp();
   if (settingsPanel === "automation") void fillSettingsAutomation();
   if (settingsPanel === "profile") void fillSettingsProfile();
+  if (settingsPanel === "privacy") void fillSettingsPrivacy();
 }
 
 async function fillSettingsAutomation() {
@@ -5208,10 +5342,6 @@ async function copySessionMarkdown(sessionId) {
   }
 }
 
-$("btn-act-export")?.addEventListener("click", async () => {
-  if (!activeId) return;
-  await copySessionMarkdown(activeId);
-});
 // Settings → 环境：低频诊断命令（顶栏已不放）
 async function runSettingsSlash(name) {
   switchView("chat");
@@ -5858,7 +5988,9 @@ function showWelcome() {
   ui.title.textContent = t("chat.welcomeTitle");
   ui.sub.textContent = t("chat.welcomeSub");
   ui.cwdChip.textContent = "未选择工作目录";
+  renderSessionTabs();
   schedulePersistTabs();
+  refreshQuestionRail();
 }
 
 
@@ -5881,6 +6013,173 @@ function userTurnText(turn) {
   if (turn.querySelector(".turn-media img")) return "（图片）";
   if (turn.querySelector(".file-chip")) return "（附件）";
   return "";
+}
+
+function questionMarkList() {
+  if (!activeId) return [];
+  const history = Array.isArray(sessionHistory) ? sessionHistory : [];
+  const fromHistory = userQuestionMarks(history).map((mark) => ({
+    index: mark.index,
+    text: mark.text || "（图片）",
+    extra: -1,
+  }));
+  const turns = userTurnEls();
+  let rendered = 0;
+  for (const mark of fromHistory) {
+    if (mark.index >= historyFrom) rendered += 1;
+  }
+  const marks = fromHistory.slice();
+  for (let extra = rendered; extra < turns.length; extra += 1) {
+    marks.push({
+      index: -1,
+      text: questionPreview(userTurnText(turns[extra])) || "（图片）",
+      extra,
+    });
+  }
+  return marks;
+}
+
+function turnForMark(mark) {
+  const turns = userTurnEls();
+  if (!mark || mark.index < 0) return turns[mark ? mark.extra : -1] || null;
+  if (mark.index < historyFrom) return null;
+  let at = 0;
+  const history = Array.isArray(sessionHistory) ? sessionHistory : [];
+  for (let index = historyFrom; index < history.length; index += 1) {
+    if (history[index]?.role !== "user") continue;
+    if (index === mark.index) return turns[at] || null;
+    at += 1;
+  }
+  return null;
+}
+
+function revealQuestionsThrough(index) {
+  if (index < 0 || !ui.inner || !ui.thread || !(index < historyFrom)) return;
+  let from = historyFrom;
+  while (from > index) {
+    const next = previousHistoryFrom(sessionHistory, from, PAGE);
+    if (next >= from) break;
+    from = next;
+  }
+  if (from >= historyFrom) return;
+  const end = historyFrom;
+  historyFrom = from;
+  if (activeId) ensureSessionUi(activeId).historyFrom = historyFrom;
+  const el = ui.thread;
+  const oldHeight = el.scrollHeight;
+  const oldTop = el.scrollTop;
+  const firstExisting = ui.inner.firstChild;
+  const previousInner = ui.inner;
+  const holder = document.createElement("div");
+  holder.className = "thread-inner";
+  ui.inner = holder;
+  try {
+    const pageMap = new Map();
+    const byIndex = mapAssetsToMessageIndex(sessionHistory, historyAssets, activeMeta);
+    for (const [idx, arr] of byIndex) {
+      if (idx >= from && idx < end) pageMap.set(idx, arr);
+    }
+    renderHistoryRange(sessionHistory, { from, end, visibleMap: pageMap });
+  } finally {
+    ui.inner = previousInner;
+  }
+  const staging = document.createDocumentFragment();
+  while (holder.firstChild) staging.appendChild(holder.firstChild);
+  ui.inner.insertBefore(staging, firstExisting);
+  pinThreadToBottom._locking = true;
+  el.scrollTop = Math.max(0, oldTop + el.scrollHeight - oldHeight);
+  pinThreadToBottom._locking = false;
+}
+
+function showQuestionTip(text, anchor) {
+  const tip = ui.questionTip;
+  if (!tip || !anchor) return;
+  tip.textContent = text || "";
+  tip.hidden = false;
+  tip.style.left = "-9999px";
+  tip.style.top = "0px";
+  const rect = anchor.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  let left = rect.right + 8;
+  if (left + tipRect.width > window.innerWidth - 8) left = Math.max(8, rect.left - tipRect.width - 8);
+  let top = rect.top + rect.height / 2 - tipRect.height / 2;
+  top = Math.max(8, Math.min(top, window.innerHeight - tipRect.height - 8));
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+
+function hideQuestionTip() {
+  const tip = ui.questionTip;
+  if (!tip) return;
+  tip.hidden = true;
+  tip.textContent = "";
+}
+
+function paintQuestionRailHere() {
+  const rail = ui.questionRail;
+  if (!rail || rail.hidden) return;
+  const turns = userTurnEls();
+  let domAt = -1;
+  const passed = activePinnedUserTurn();
+  if (passed) domAt = turns.indexOf(passed);
+  if (domAt < 0 && turns.length && ui.thread) {
+    const top = ui.thread.getBoundingClientRect().top;
+    const bottom = top + ui.thread.clientHeight;
+    for (let i = 0; i < turns.length; i += 1) {
+      const rect = turns[i].getBoundingClientRect();
+      if (rect.bottom > top + 8 && rect.top < bottom) {
+        domAt = i;
+        break;
+      }
+    }
+  }
+  const seq = domAt < 0 ? -1 : Number(rail.dataset.unloaded || "0") + domAt;
+  const buttons = rail.children;
+  for (let i = 0; i < buttons.length; i += 1) {
+    buttons[i].classList.toggle("is-here", i === seq);
+  }
+}
+
+function jumpToQuestion(mark) {
+  hideQuestionTip();
+  if (mark.index >= 0 && mark.index < historyFrom) revealQuestionsThrough(mark.index);
+  const turn = turnForMark(mark);
+  if (turn) scrollTurnIntoView(turn, { sticky: false });
+  refreshQuestionRail();
+}
+
+function refreshQuestionRail() {
+  const rail = ui.questionRail;
+  const shell = ui.thread?.closest(".thread-shell");
+  if (!rail) return;
+  hideQuestionTip();
+  const marks = questionMarkList();
+  rail.replaceChildren();
+  if (!marks.length) {
+    rail.hidden = true;
+    shell?.classList.remove("has-question-rail");
+    return;
+  }
+  rail.hidden = false;
+  shell?.classList.add("has-question-rail");
+  let unloaded = 0;
+  for (const mark of marks) {
+    if (mark.index >= 0 && mark.index < historyFrom) unloaded += 1;
+  }
+  rail.dataset.unloaded = String(unloaded);
+  for (const mark of marks) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "question-mark";
+    btn.setAttribute("aria-label", mark.text);
+    btn.addEventListener("pointerenter", () => showQuestionTip(mark.text, btn));
+    btn.addEventListener("pointerleave", hideQuestionTip);
+    btn.addEventListener("focus", () => showQuestionTip(mark.text, btn));
+    btn.addEventListener("blur", hideQuestionTip);
+    btn.addEventListener("click", () => jumpToQuestion(mark));
+    rail.appendChild(btn);
+  }
+  paintQuestionRailHere();
 }
 
 /** Last user turn that has scrolled past the top — the section we are in. */
@@ -5930,6 +6229,7 @@ function refreshPinnedPrompt(pane) {
     if (!pinnedPromptDirty) return;
     pinnedPromptDirty = false;
     paintPinnedPrompt(pinnedPromptPane);
+    paintQuestionRailHere();
   });
 }
 
@@ -5989,23 +6289,26 @@ function expandUserTurn(last) {
 }
 
 /**
- * Bring a turn to the top of the thread.
- *
- * `sticky: true` is the "you just opened/sent something" case: the reply that
- * follows must stay glued to the bottom, otherwise the newest message (and the
- * answer streaming under it) sits below the fold and looks missing. Only an
- * explicit jump back to an old question should stop following.
+ * `sticky: true` (open or send) keeps the newest row at the bottom.
+ * `sticky: false` jumps to an older question and must not snap back down.
  */
 function scrollTurnIntoView(turn, { sticky = true } = {}) {
   if (!turn) return;
   threadFollowBottom = !!sticky;
   expandUserTurn(turn);
-  turn.scrollIntoView({ block: "start", behavior: "smooth" });
-  requestAnimationFrame(() => {
-    turn.scrollIntoView({ block: "start", behavior: "auto" });
-    refreshPinnedPrompt();
-    updateJumpToLatest();
-  });
+  if (!sticky && ui.thread) {
+    suppressFollowPin = true;
+    const thread = ui.thread;
+    const top = turn.getBoundingClientRect().top - thread.getBoundingClientRect().top + thread.scrollTop;
+    thread.scrollTop = Math.max(0, top - 12);
+    requestAnimationFrame(() => {
+      suppressFollowPin = false;
+      refreshPinnedPrompt();
+      updateJumpToLatest();
+    });
+    return;
+  }
+  pinThreadToBottom();
 }
 
 function scrollToLastUserPrompt({ sticky = true } = {}) {
@@ -6041,6 +6344,7 @@ function clearThread() {
   seenMedia = new Set();
   if (activeId) ensureSessionUi(activeId).seenMedia = seenMedia;
   refreshPinnedPrompt();
+  refreshQuestionRail();
 }
 
 function shouldClamp(text) {
@@ -6235,6 +6539,7 @@ async function retractUserTurn(turn, { silent = false } = {}) {
   }
   if (!silent) flashToast("已撤回");
   refreshPinnedPrompt();
+  refreshQuestionRail();
   return true;
 }
 
@@ -6595,7 +6900,10 @@ function appendTurn(
     else scrollThreadToBottom({ force: !stream });
   }
   if (stream && state) state.streamingEl = body;
-  if (role === "user" && sessionId === activeId) refreshPinnedPrompt();
+  if (role === "user" && sessionId === activeId) {
+    refreshPinnedPrompt();
+    if (!skipScroll) refreshQuestionRail();
+  }
   return body;
 }
 
@@ -6833,6 +7141,7 @@ function renderHistoryWithAssets(messages, assets, sessionMeta, opts = {}) {
   refreshPinnedPrompt();
   classifyAssistantTurns(ui.inner, { settled: true });
   sealTurnFileSummaries(ui.inner);
+  refreshQuestionRail();
 }
 
 /**
@@ -6964,6 +7273,7 @@ function queueEarlierHistoryPage() {
       classifyAssistantTurns(ui.inner, { settled: true });
       updateJumpToLatest();
       refreshPinnedPrompt();
+      refreshQuestionRail();
     });
   });
   return true;
@@ -6979,6 +7289,11 @@ function appendBanner(text, kind = "", pane = ui.inner, shouldScroll = true) {
 }
 
 function formatTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e9) return (v / 1e9).toFixed(1) + "B";
+  return formatTokensDetail(v);
+}
+function formatTokensDetail(n) {
   const v = Number(n) || 0;
   if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
   if (v >= 1000) return (v / 1000).toFixed(1) + "k";
@@ -7287,6 +7602,7 @@ async function dispatchBuiltinSlash(name, args, sessionId, { echo = false } = {}
     return true;
   }
   if (cmd === "privacy") {
+    settingsPanel = "privacy";
     switchView("settings");
     return true;
   }
@@ -7567,6 +7883,7 @@ function applyHeader(s, opts = {}) {
     void refreshSessionUsage(meta?.id || activeId);
   }
   ui.sessionActions.classList.toggle("hidden", !meta?.id);
+  renderSessionTabs();
   if (!opts.soft) updateLiveStrip();
   else {
     // soft: only duration bits on strip
@@ -8032,6 +8349,7 @@ async function selectSession(sessionId) {
   }
   restoreComposer(sessionId);
   restoreComposerModeForSession(sessionId);
+  refreshQuestionRail();
   setBusy(sessionVisuallyBusy(sessionId));
   renderPlan(stTarget.plan);
 
@@ -8787,6 +9105,7 @@ async function newSession(options = {}) {
     sessionHistory = [];
     historyFrom = 0;
     historyAssets = [];
+    refreshQuestionRail();
     seenMedia = new Set();
     messageQueue = [];
     const stNew = ensureSessionUi(sid);
@@ -8858,7 +9177,7 @@ async function newSession(options = {}) {
     renderSidebar(ui.search.value);
     markActive(activeId);
     clearThread();
-    appendBanner("新对话已创建，已出现在左侧列表。可同时开多个会话并行运行。");
+    appendBanner(t("chat.createdNotice"));
     setStatus("ready", "新对话");
     connecting = false;
     setComposerEnabled(true);
@@ -9239,6 +9558,71 @@ async function dispatchCallSession(sessionId, text, { callerId = null, depth = 0
   }
 }
 
+function noteSteerInThread(sessionId, text) {
+  const st = ensureSessionUi(sessionId);
+  const savedDiff = st.diffPathMap;
+  const context = sessionRenderContext(sessionId);
+  appendTurn("user", text, {
+    sessionId,
+    pane: context.pane,
+    clampable: true,
+    skipScroll: true,
+  });
+  st.diffPathMap = savedDiff;
+  if (sessionId !== activeId) return;
+  refreshPinnedPrompt();
+  refreshQuestionRail();
+  if (threadFollowBottom) pinThreadToBottom();
+}
+
+/** 进行中的回合：把这句话交给 CLI 加进当前任务，不调用 session/cancel。 */
+async function steerRunningTurn({ text, images, files, displayText, sessionId }) {
+  const sid = sessionId || activeId;
+  const shown = displayText != null ? displayText : text;
+  const attachments = (images && images.length) || (files && files.length);
+  if (!sid || attachments || !text || typeof grokDesktop.interject !== "function") {
+    enqueueFollowUp({ text, images, files, displayText: shown, sessionId: sid });
+    if (sid === activeId && attachments) flashToast("图片和文件仍排队，这轮结束后再发");
+    else if (sid === activeId && text) flashToast("当前版本不能引导，已排队，这轮结束后再发");
+    return;
+  }
+  let res = null;
+  try {
+    res = await grokDesktop.interject({ sessionId: sid, text });
+  } catch (err) {
+    res = { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+  if (res && res.ok) {
+    noteSteerInThread(sid, shown || text);
+    if (sid === activeId) flashToast("已加入正在进行的任务，原来的工作继续");
+    return;
+  }
+  if (res && res.idle) {
+    if (!promptInFlight.has(sid)) {
+      try {
+        await sendNow({ text, images, files, sessionId: sid, displayText: shown });
+      } catch (err) {
+        const msg = formatSendError(err);
+        if (/仍在处理|上一轮|busy|处理中/i.test(msg)) {
+          enqueueFollowUp({ text, images, files, displayText: shown, sessionId: sid });
+          if (sid === activeId) flashToast("这轮还没结束，已改为排队");
+        }
+      }
+      return;
+    }
+    enqueueFollowUp({ text, images, files, displayText: shown, sessionId: sid });
+    if (sid === activeId) flashToast("这轮刚结束，已排队接着发");
+    return;
+  }
+  enqueueFollowUp({ text, images, files, displayText: shown, sessionId: sid });
+  if (sid !== activeId) return;
+  flashToast(
+    res && res.unsupported
+      ? "当前 CLI 不支持引导，已排队，这轮结束后再发"
+      : "引导没送出去，已改为排队",
+  );
+}
+
 async function send() {
   const raw = ui.input.value.trim();
   if (!pendingImages.length && !pendingFiles.length) {
@@ -9302,8 +9686,9 @@ async function send() {
     return;
   }
 
-  // 任务进行中 + Enter/排队按钮 → 只排队，不打断
+  // 任务进行中：纯文字引导进当前回合。图片、文件，以及引导失败时仍排队。
   if (isAgentBusy(activeId)) {
+    const sid = activeId;
     ui.input.value = "";
     pendingImages = [];
     pendingFiles = [];
@@ -9311,9 +9696,11 @@ async function send() {
     renderContextChips();
     renderComposerStatus();
     autosize();
-    enqueueFollowUp({ text, images, files, displayText });
-    ui.input.focus();
-    refreshSendButtonState();
+    await steerRunningTurn({ text, images, files, displayText, sessionId: sid });
+    if (activeId === sid) {
+      ui.input.focus();
+      refreshSendButtonState();
+    }
     return;
   }
 
@@ -9321,7 +9708,7 @@ async function send() {
     await sendNow({ text, images, files, displayText });
   } catch (err) {
     const msg = formatSendError(err);
-    // 主进程仍忙 → 先进排队，由用户点「引导」
+    // 主进程仍忙 → 先进排队，由用户点「插队」
     if (/仍在处理|上一轮|busy|处理中/i.test(msg)) {
       enqueueFollowUp({ text, images, files, displayText });
       ui.input.focus();
@@ -9536,7 +9923,7 @@ async function sendNow({
     if (cmd === "plan") planModePending = false;
   }
 
-  // 仍有旧轮在飞且非引导路径：改排队，等用户点「引导」
+  // 仍有旧轮在飞且非打断路径：改排队。打断路径会带上 generation。
   if (alreadyInFlight && generation == null) {
     if (isActive) enqueueFollowUp({ text, images, files });
     return;
@@ -9563,6 +9950,7 @@ async function sendNow({
   stSend.turnTokenBase = stSend.lastTotalTokens;
   stSend.turnModelId = sessionModelId(sentTo);
   let promptFailure = "";
+  let promptResult;
   try {
     const slash = String(text || "").trim().match(/^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i);
     if (slash && !(images && images.length) && !(files && files.length)) {
@@ -9571,23 +9959,23 @@ async function sendNow({
         /* already applied — do not send to the model as a task */
       } else if (/^(goal|plan|loop|compact)$/i.test(slash[1]) && typeof grokDesktop.runSlash === "function") {
         if (/^compact$/i.test(slash[1])) markCompacting(sentTo);
-        await grokDesktop.runSlash(slash[1].toLowerCase(), (slash[2] || "").trim() || undefined, sentTo);
+        promptResult = await grokDesktop.runSlash(slash[1].toLowerCase(), (slash[2] || "").trim() || undefined, sentTo);
       } else {
-        await grokDesktop.prompt({
+        promptResult = await grokDesktop.prompt({
           text: promptText,
           images: (images || []).map((i) => ({ mimeType: i.mimeType, dataBase64: i.dataBase64 })),
           sessionId: sentTo,
         });
       }
     } else {
-      await grokDesktop.prompt({
+      promptResult = await grokDesktop.prompt({
         text: promptText,
         images: (images || []).map((i) => ({ mimeType: i.mimeType, dataBase64: i.dataBase64 })),
         sessionId: sentTo,
       });
     }
     if (myGen !== currentSendGeneration(sentTo)) return;
-    if (activeId === sentTo) setStatus("ready", "就绪");
+    if (activeId === sentTo && !(st.backgroundBusy ?? promptResult?.backgroundBusy)) setStatus("ready", "就绪");
     refreshSidebarSessionState();
     void refreshSessions()
       .then(() => {
@@ -9616,53 +10004,51 @@ async function sendNow({
       // Flush synchronously while promptInFlight still marks this turn active,
       // otherwise the final thought line can remain stranded in chunkBuf.
       flushSessionStream(sentTo, { finish: true });
-      const stDone = ensureSessionUi(sentTo);
-      stDone.agentBusy = false;
-      stDone.replyIdle = true;
-      promptInFlight.delete(sentTo);
+      const backgroundBusy = finishPromptActivity(sentTo, promptResult?.backgroundBusy);
       // Goal / plan mode must not pin the page on "运行中" after this turn
       // returns. An open goal stays in the side panel; the clock follows the turn.
-      workingSessions.delete(sentTo);
-      markRunEnd(sentTo);
-      if (!promptFailure) {
+      if (!backgroundBusy) markRunEnd(sentTo);
+      if (!promptFailure && !backgroundBusy) {
         doneSessions.add(sentTo);
         everWorkedSessions.delete(sentTo);
       }
       dispatchSessionEvent(sentTo, {
-        type: "run.finish",
-        state: promptFailure ? "error" : "ready",
+        type: backgroundBusy ? "status" : "run.finish",
+        state: backgroundBusy ? "working" : promptFailure ? "error" : "ready",
         detail: promptFailure || st.statusDetail || "",
       });
-      settleToolCards(sentTo, {
-        state: promptFailure ? "error" : "ready",
-        detail: st.statusDetail || "",
-      });
+      if (!backgroundBusy) {
+        settleToolCards(sentTo, {
+          state: promptFailure ? "error" : "ready",
+          detail: st.statusDetail || "",
+        });
+      }
       if (activeId === sentTo) {
-        setBusy(false);
-        if (!promptFailure) {
-          st.statusState = "ready";
-          st.statusDetail = completedRunStatusDetail(sentTo);
+        setBusy(backgroundBusy);
+        if (!promptFailure || backgroundBusy) {
+          st.statusState = backgroundBusy ? "working" : "ready";
+          st.statusDetail = backgroundBusy ? uiText("Background work is running…", "后台任务运行中…") : completedRunStatusDetail(sentTo);
         }
         setStatus(st.statusState, st.statusDetail);
         updateLiveStrip();
         if (activeMeta) applyHeader(activeMeta, { soft: true });
       }
-      if (!promptFailure) {
+      refreshSendButtonState();
+      renderSidebar(ui.search?.value || "");
+      syncBusyChrome();
+      st.pendingTurnTokens = 0;
+      void refreshSessionUsage(sentTo);
+      void refreshAccountUsage();
+      if (!promptFailure && !backgroundBusy) {
         const title =
           sessions.find((x) => x.id === sentTo)?.title ||
           st.meta?.title ||
           sentTo.slice(0, 8);
-        await maybeNotifyDone(sentTo, title);
         st.streamingEl = null;
         scheduleTurnFileSummary(sentTo);
-        await flushSessionQueue(sentTo);
+        void maybeNotifyDone(sentTo, title);
+        maybeFlushIdleQueue(sentTo);
       }
-      st.pendingTurnTokens = 0;
-      void refreshSessionUsage(sentTo);
-      void refreshAccountUsage();
-      refreshSendButtonState();
-      renderSidebar(ui.search?.value || "");
-      syncBusyChrome();
     }
   }
 }
@@ -9711,7 +10097,7 @@ function releaseFailedSend(sentTo, myGen, err) {
 /** Drain queued follow-ups for a session (works in background tabs). */
 async function flushSessionQueue(sessionId) {
   if (!sessionId) return;
-  if (promptInFlight.has(sessionId)) return;
+  if (isAgentBusy(sessionId)) return;
   const st = ensureSessionUi(sessionId);
   if (sessionId === activeId) st.messageQueue = messageQueue.slice();
   const q = (st.messageQueue || []).slice();
@@ -9772,6 +10158,7 @@ async function renameSessionUi(sessionId, currentTitle) {
     }
     renderSidebar(ui.search.value);
     markActive(activeId);
+    renderSessionTabs();
     return true;
   } catch (err) {
     alert(err.message || err);
@@ -9779,12 +10166,12 @@ async function renameSessionUi(sessionId, currentTitle) {
   }
 }
 
-ui.rename.onclick = async () => {
+if (ui.rename) ui.rename.onclick = async () => {
   if (!activeId) return;
   await renameSessionUi(activeId, activeMeta?.title || "");
 };
 
-ui.del.onclick = async () => {
+if (ui.del) ui.del.onclick = async () => {
   if (!activeId) return;
   const ok = await askConfirm({
     title: "删除会话",
@@ -10072,10 +10459,11 @@ function paintSubagentTurns(sid) {
     row.className = "sa-head";
     const stEl = document.createElement("span");
     stEl.className = "sa-st";
-    stEl.textContent = item.status === "completed" ? "完成" : item.status === "failed" ? "失败" : "进行中";
+    stEl.textContent = t(item.status === "completed" ? "chat.subagentDone"
+      : item.status === "failed" ? "chat.subagentFailed" : "work.running");
     const name = document.createElement("span");
     name.className = "sa-name";
-    name.textContent = "子代理 " + (item.index || 1) + " / " + total;
+    name.textContent = t("chat.subagentIndex", { n: item.index || 1, total });
     const act = document.createElement("span");
     act.className = "sa-act";
     act.textContent = shortSubagentActivity(item.activity) || shortSubagentName(item);
@@ -10104,7 +10492,7 @@ function paintSubagentTurns(sid) {
         else if (e.kind === "thought") lines.push("… " + bit);
         else lines.push(bit);
       }
-      log.textContent = lines.join("\n") || shortSubagentActivity(item.activity) || "已启动，等待工作记录";
+      log.textContent = lines.join("\n") || shortSubagentActivity(item.activity) || t("chat.subagentWaiting");
       el.appendChild(log);
     }
     list.appendChild(el);
@@ -10388,6 +10776,7 @@ grokDesktop.onAgents?.((info) => {
     for (const id of info.openIds) {
       if (!openTabs.includes(id)) openTabs.push(id);
     }
+    renderSessionTabs();
   }
 });
 grokDesktop.onUsage?.((usage) => {
@@ -10435,11 +10824,13 @@ grokDesktop.onStatus((payload) => {
   const { state, detail, session, sessionId } = payload || {};
   const sid = sessionId || session?.id || null;
   if (sid) {
+    const current = ensureSessionUi(sid);
+    if (state === "working" && current.stopped && !promptInFlight.has(sid)) return;
     if (typeof payload?.agentBusy === "boolean") {
-      const current = ensureSessionUi(sid);
       current.agentBusy = payload.agentBusy;
       if (payload.agentBusy) current.replyIdle = false;
     }
+    if (typeof payload?.backgroundBusy === "boolean") ensureSessionUi(sid).backgroundBusy = payload.backgroundBusy;
     const terminal = state === "ready" || state === "error" || state === "disconnected";
     const st = dispatchSessionEvent(sid, {
       type: terminal ? "run.finish" : "status",
@@ -10453,7 +10844,7 @@ grokDesktop.onStatus((payload) => {
         st.thoughtWrap.dataset.done !== "1"
       );
       const quietReply = !!st.replyIdle && reconcileRunningTools(sid) === 0 && !thoughtOpen;
-      if ((st.stopped && !promptInFlight.has(sid)) || quietReply) {
+      if (quietReply) {
         refreshSidebarSessionState();
         return;
       }
@@ -10494,6 +10885,7 @@ grokDesktop.onStatus((payload) => {
         flushSessionStream(sid, { finish: true });
         settleToolCards(sid, { state, detail: detail || st.statusDetail || "" });
         st.streamingEl = null;
+        if (state === "ready" && !st.stopped) queueMicrotask(() => maybeFlushIdleQueue(sid));
       }
     }
     if (session) st.meta = { ...(st.meta || {}), ...session };
@@ -11168,6 +11560,24 @@ function syncProfileAvatarPreview() {
   } else {
     img.removeAttribute("src");
     img.classList.add("hidden");
+  }
+}
+
+async function fillSettingsPrivacy() {
+  const status = $("privacy-status");
+  if (!status) return;
+  status.textContent = uiText("Checking…", "检测中…");
+  try {
+    const acc = await grokDesktop.accountProfile?.();
+    if (acc?.codingRetentionOptOut === true) {
+      status.textContent = uiText("On", "已开启");
+    } else if (acc?.codingRetentionOptOut === false) {
+      status.textContent = uiText("Off", "已关闭");
+    } else {
+      status.textContent = uiText("This account flag could not be read", "读不到这项账号设置");
+    }
+  } catch {
+    status.textContent = uiText("Unavailable", "读不到账号");
   }
 }
 
@@ -12429,7 +12839,7 @@ function applySlash(cmd) {
         setStatus("idle", typeof t === "function" ? t("status.idle") : "就绪");
         return;
       case "rename":
-        ui.rename?.click();
+        if (activeId) void renameSessionUi(activeId, activeMeta?.title || "");
         return;
       case "export":
       case "copy-md":
@@ -12608,6 +13018,7 @@ ui.cancel.addEventListener("click", async () => {
   flushSessionStream(sid);
   abortGoalResume(sid, { pause: true });
   st.stopped = true;
+  nextSendGeneration(sid);
   st.skipGoalResume = true;
   persistSessionUi(sid, {
     stopped: true,
@@ -12620,6 +13031,9 @@ ui.cancel.addEventListener("click", async () => {
   }
   workingSessions.delete(sid);
   promptInFlight.delete(sid);
+  st.agentBusy = false;
+  st.backgroundBusy = false;
+  st.replyIdle = true;
   markRunEnd(sid);
   dispatchSessionEvent(sid, { type: "run.stop", state: "cancelled", detail: "已停止" });
   endStreamChrome(sid);
@@ -12635,7 +13049,7 @@ ui.cancel.addEventListener("click", async () => {
   updateLiveStrip();
   if (activeMeta) applyHeader(activeMeta, { soft: true });
   refreshSidebarSessionState();
-  nextSendGeneration(sid);
+  syncBusyChrome();
   appendBanner("已停止当前任务。可继续输入新消息。");
   ui.input?.focus();
 });
@@ -12890,19 +13304,7 @@ document.addEventListener("keydown", (e) => {
   if (mod && (e.key === "w" || e.key === "W") && activeId && openTabs.includes(activeId)) {
     if (view === "chat" || view === "settings") {
       e.preventDefault();
-      const id = activeId;
-      void (async () => {
-        try {
-          await grokDesktop.closeAgent?.(id);
-        } catch {
-          /* ignore */
-        }
-        stashComposer(id);
-        removeOpenTab(id);
-        const next = openTabs[0];
-        if (next) void selectSession(next);
-        else showWelcome();
-      })();
+      void closeOpenTab(activeId);
       return;
     }
   }
@@ -13638,6 +14040,7 @@ function bindPinnedPrompt() {
     if (prefer && !savedTabs.includes(prefer)) savedTabs.unshift(prefer);
     if (savedTabs.length) {
       openTabs = savedTabs.slice(0, 12);
+      renderSessionTabs();
     }
     if (prefer) {
       void selectSession(prefer);
@@ -13777,13 +14180,16 @@ function paintAccountUsage(u) {
   if (daily && hasWeek) {
     daily.hidden = false;
     daily.replaceChildren();
-    const parts = [uiText("This week " + formatTokens(weekTok), "本周 " + formatTokens(weekTok))];
-    if (u.weekInput) parts.push(uiText("In " + formatTokens(u.weekInput), "入 " + formatTokens(u.weekInput)));
-    if (u.weekOutput) parts.push(uiText("Out " + formatTokens(u.weekOutput), "出 " + formatTokens(u.weekOutput)));
-    if (u.weekCache) parts.push(uiText("Cache " + formatTokens(u.weekCache), "缓存 " + formatTokens(u.weekCache)));
+    const figures = [
+      ["This week", "本周", weekTok],
+      ["In", "入", u.weekInput],
+      ["Out", "出", u.weekOutput],
+      ["Cache", "缓存", u.weekCache],
+    ].filter(([, , value], index) => index === 0 || value);
+    const formatFigures = formatter => figures.map(([en, zh, value]) => uiText(en, zh) + " " + formatter(value)).join(" · ");
     const text = document.createElement("span");
     text.className = "quota-daily-text";
-    text.textContent = parts.join(" · ");
+    text.textContent = formatFigures(formatTokens);
     daily.appendChild(text);
     // Cache-hit share of the week's prompt tokens, right next to the raw count.
     const hit = cacheHitPercent(u.weekCache, u.weekInput);
@@ -13821,7 +14227,9 @@ function paintAccountUsage(u) {
       usdEl.onmouseleave = hideQuotaCostTip;
       daily.appendChild(usdEl);
     }
-    daily.title = uiText("Tokens used this week", "本周已用 token");
+    daily.title = figures.some(([, , value]) => value >= 1e9)
+      ? formatFigures(formatTokensDetail)
+      : uiText("Tokens used this week", "本周已用 token");
   } else if (daily) {
     daily.hidden = true;
   }
@@ -13830,9 +14238,10 @@ function paintAccountUsage(u) {
     todayEl.textContent = uiText("Today " + formatTokens(u.dailyTokens), "当日 " + formatTokens(u.dailyTokens));
     const todayHit = cacheHitPercent(u.dailyCache, u.dailyInput);
     todayEl.title = [
-      u.dailyInput ? uiText("In " + formatTokens(u.dailyInput), "入 " + formatTokens(u.dailyInput)) : "",
-      u.dailyOutput ? uiText("Out " + formatTokens(u.dailyOutput), "出 " + formatTokens(u.dailyOutput)) : "",
-      u.dailyCache ? uiText("Cache " + formatTokens(u.dailyCache), "缓存 " + formatTokens(u.dailyCache)) : "",
+      u.dailyTokens >= 1e9 ? formatTokensDetail(u.dailyTokens) : "",
+      u.dailyInput ? uiText("In " + formatTokensDetail(u.dailyInput), "入 " + formatTokensDetail(u.dailyInput)) : "",
+      u.dailyOutput ? uiText("Out " + formatTokensDetail(u.dailyOutput), "出 " + formatTokensDetail(u.dailyOutput)) : "",
+      u.dailyCache ? uiText("Cache " + formatTokensDetail(u.dailyCache), "缓存 " + formatTokensDetail(u.dailyCache)) : "",
       todayHit != null ? uiText("Hit " + formatPercent(todayHit), "命中 " + formatPercent(todayHit)) : "",
     ].filter(Boolean).join(" · ");
   } else if (todayEl) {
@@ -13905,7 +14314,10 @@ function renderUsageHeat(u) {
   const todayN = Number(history[today]?.tokens || u?.dailyTokens || 0);
   const setTxt = (id, n) => {
     const el = $(id);
-    if (el) el.textContent = formatTokens(n || 0);
+    if (el) {
+      el.textContent = formatTokens(n);
+      el.title = n >= 1e9 ? formatTokensDetail(n) : "";
+    }
   };
   setTxt("usage-sum", sum);
   setTxt("usage-peak", peak);
@@ -13987,7 +14399,7 @@ function renderUsageHeat(u) {
     } else {
       cell.dataset.lv = String(heatLevel(n, max));
     }
-    const label = formatHeatDay(item.key) + " 用了 " + formatTokens(n) + " Token";
+    const label = formatHeatDay(item.key) + " 用了 " + formatTokensDetail(n) + " Token";
     cell.title = label;
     cell.setAttribute("aria-label", label);
     grid.appendChild(cell);

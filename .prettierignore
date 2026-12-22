@@ -3,8 +3,14 @@ release/
 dist/
 coverage/
 artifacts/
+native/target/
+native/dist/
+ready/
+.exe/
 release-build*/
 package-lock.json
+# Generated and verified by native/scripts/sync-ui-catalog.cjs
+native/crates/grok-native/resources/*-catalog.json
 *.md
 docs/
 

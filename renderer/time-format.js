@@ -111,15 +111,9 @@
       d.getDate() === now.getDate();
     if (sameDay) return clock;
     if (en) {
-      const date = `${d.getMonth() + 1}/${d.getDate()}`;
-      return d.getFullYear() === now.getFullYear()
-        ? `${date} ${clock}`
-        : `${d.getFullYear()}/${date} ${clock}`;
+      return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${clock}`;
     }
-    const date = `${d.getMonth() + 1}月${d.getDate()}日`;
-    return d.getFullYear() === now.getFullYear()
-      ? `${date} ${clock}`
-      : `${d.getFullYear()}年${date} ${clock}`;
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${clock}`;
   }
 
   /**
@@ -183,7 +177,8 @@
     const day = get("day");
     const minute = get("minute");
     if (!weekday || !month || !day || !minute) return "";
-    if (en) return `${weekday} ${month}/${day}, ${get("hour")}:${minute} ${get("dayPeriod")}`.trim();
+    if (en)
+      return `${weekday} ${month}/${day}, ${get("hour")}:${minute} ${get("dayPeriod")}`.trim();
     const hour = get("hour").padStart(2, "0");
     return `${weekday} ${month}/${day} ${hour}:${minute}`.trim();
   }

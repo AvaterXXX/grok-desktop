@@ -7,7 +7,9 @@ const { execFileSync } = require("node:child_process");
 const asar = require("@electron/asar");
 
 if (process.platform !== "win32") throw new Error("This command is for Windows only");
-const source = path.resolve(__dirname, "../release/win-unpacked");
+const source = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : path.resolve(__dirname, "../release/win-unpacked");
 const archive = path.join(source, "resources/app.asar");
 const executable = "Grok Desktop.exe";
 if (!fs.existsSync(archive) || !fs.existsSync(path.join(source, executable))) {

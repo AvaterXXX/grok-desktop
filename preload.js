@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld("grokDesktop", {
   searchSessions: (query, limit) => ipcRenderer.invoke("sessions:searchContent", { query, limit }),
   prompt: (payload) => ipcRenderer.invoke("session:prompt", payload),
   cancel: (sessionId) => ipcRenderer.invoke("session:cancel", { sessionId }),
+  interject: (payload) => ipcRenderer.invoke("session:interject", payload),
 
   // multi-agent
   listAgents: () => ipcRenderer.invoke("agents:list"),
@@ -81,9 +82,10 @@ contextBridge.exposeInMainWorld("grokDesktop", {
   pluginDetails: (name) => ipcRenderer.invoke("plugins:details", name),
 
   // skills
-  listSkills: () => ipcRenderer.invoke("skills:list"),
+  listSkills: (opts) => ipcRenderer.invoke("skills:list", opts || {}),
   readSkill: (name) => ipcRenderer.invoke("skills:read", name),
   createSkill: (payload) => ipcRenderer.invoke("skills:create", payload),
+  writeSkill: (name, markdown) => ipcRenderer.invoke("skills:write", { name, markdown }),
   openSkill: (p) => ipcRenderer.invoke("skills:open", p),
 
   appInfo: () => ipcRenderer.invoke("app:info"),

@@ -86,3 +86,16 @@ test("a grouped file card stays running until all edits settle and preserves fai
   assert.equal(aggregateDiffStatus([{ status: "completed" }, { status: "done" }]), "completed");
   assert.equal(aggregateDiffStatus([{ status: "completed" }, { status: "failed" }]), "failed");
 });
+
+test("tool stdout bytes render as text", () => {
+  const detail = buildToolDetailText({
+    rawOutput: {
+      type: "GrepSearch",
+      stdout: [60, 119, 228, 184, 173, 10, 230, 150, 135],
+    },
+  });
+  assert.match(detail, /<w中\n文/);
+  assert.equal(detail.includes("[60,"), false);
+  const lines = buildToolDetailText({ rawOutput: { lines: [60, 119, 111] } });
+  assert.match(lines, /60/);
+});

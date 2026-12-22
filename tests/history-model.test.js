@@ -185,11 +185,12 @@ test("session recovery patch is bounded before crossing IPC", () => {
  */
 test("images keep their own row instead of collapsing onto the first visible one", () => {
   const model = loadHistoryModel();
+  const base = Date.parse("2026-10-01T00:00:00Z");
   const rows = Array.from({ length: 300 }, (_, index) => ({
     role: index % 10 === 0 ? "user" : "assistant",
     text: `row ${index}`,
+    createdAt: new Date(base + index * 60_000).toISOString(),
   }));
-  const base = Date.parse("2026-10-01T00:00:00Z");
   // Three images, each owned by a distinct early question.
   const assets = [10, 60, 150].map((index, n) => ({
     name: `shot-${n}.png`,
@@ -220,4 +221,58 @@ test("images keep their own row instead of collapsing onto the first visible one
     indices.length,
     "every image is either painted now or paged to later",
   );
+});
+
+test("each user question is one mark in order", () => {
+  const model = loadHistoryModel();
+  const nl = String.fromCharCode(10);
+  const marks = model.userQuestionMarks([
+    { role: "assistant", text: "no" },
+    { role: "user", text: "  first" + nl + nl + "second  " },
+    { role: "tool", text: "x" },
+    { role: "user", text: "third" },
+  ]);
+  assert.deepEqual(
+    Array.from(marks, (mark) => ({ index: mark.index, text: mark.text })),
+    [
+      { index: 1, text: "first" + nl + "second" },
+      { index: 3, text: "third" },
+    ],
+  );
+});
+
+test("question preview keeps four lines and clips the rest", () => {
+  const model = loadHistoryModel();
+  const nl = String.fromCharCode(10);
+  const text = ["one", "two", "three", "four", "five"].join(nl);
+  assert.equal(model.questionPreview(text), ["one", "two", "three", "four"].join(nl));
+  const long = model.questionPreview("x".repeat(300));
+  assert.equal(long.length, 281);
+  assert.equal(long.endsWith("…"), true);
+});
+
+test("screenshots stay on the question that sent them across a tool-heavy gap", () => {
+  const model = loadHistoryModel();
+  const base = Date.parse("2026-10-31T12:00:00Z");
+  const rows = [{ role: "user", text: "first", createdAt: new Date(base).toISOString() }];
+  for (let i = 0; i < 200; i += 1) rows.push({ role: "tool", text: "step" });
+  rows.push({ role: "user", text: "second", createdAt: new Date(base + 3600_000).toISOString() });
+  for (let i = 0; i < 200; i += 1) rows.push({ role: "tool", text: "step" });
+  rows.push({ role: "user", text: "third", createdAt: new Date(base + 7200_000).toISOString() });
+  const assets = [
+    { name: "a.png", mtimeMs: base + 500 },
+    { name: "b.png", mtimeMs: base + 3600_000 + 800 },
+    { name: "c.png", mtimeMs: base + 7200_000 + 100 },
+  ];
+  const mapped = model.mapAssetsToMessageIndex(rows, assets, {
+    createdAt: new Date(base).toISOString(),
+    updatedAt: new Date(base + 8000_000).toISOString(),
+  });
+  const namesAt = (text) => {
+    const index = rows.findIndex((row) => row.text === text);
+    return Array.from(mapped.get(index) || [], (item) => item.name);
+  };
+  assert.deepEqual(namesAt("first"), ["a.png"]);
+  assert.deepEqual(namesAt("second"), ["b.png"]);
+  assert.deepEqual(namesAt("third"), ["c.png"]);
 });

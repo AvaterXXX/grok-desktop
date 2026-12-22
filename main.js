@@ -80,7 +80,7 @@ const {
 const { commandsForRenderer } = require("./src/commands-zh");
 const { atomicWriteFileSync } = require("./src/file-store");
 const { readFilePreview } = require("./src/file-preview");
-const { locateExistingPath, locateDeep, locateNamedInDirs } = require("./src/locate-path");
+const { locateExistingPath, locateDeep, locateNamedInDirs, pathsNamedInText, existingPathsNamed } = require("./src/locate-path");
 const { restorePreferredModel } = require("./src/model-preference");
 const { DiagnosticRing } = require("./src/diagnostics");
 const {
@@ -272,9 +272,33 @@ function projectSearchDirs() {
   return dirs;
 }
 
+async function readSessionTranscript() {
+  const session = activeSessionId ? findSession(activeSessionId) : null;
+  const dir = session && session.dir;
+  if (!dir) return "";
+  const parts = [];
+  for (const name of ["chat_history.jsonl", "updates.jsonl"]) {
+    const file = path.join(dir, name);
+    try {
+      const stat = await fs.promises.stat(file);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > 32 * 1024 * 1024) continue;
+      parts.push(await fs.promises.readFile(file, "utf8"));
+    } catch {
+      /* a missing transcript is not a failed click */
+    }
+  }
+  return parts.join("\n");
+}
+
 async function resolveClickedPath(raw, hints, permitExecutable) {
   const full = normalizeAbsolutePath(raw);
   let found = locateExistingPath(full, hints);
+  if (!found) {
+    const mentioned = pathsNamedInText(await readSessionTranscript(), path.basename(full));
+    const hits = existingPathsNamed(full, [].concat(hints || [], mentioned));
+    if (hits.length === 1) found = hits[0];
+    else if (hits.length > 1) return { ambiguous: hits };
+  }
   if (!found) found = await locateDeep(full);
   if (!found) {
     const hits = await locateNamedInDirs(projectSearchDirs(), path.basename(full));
@@ -295,7 +319,7 @@ function normalizePluginInstallSpec(raw) {
   if (spec.startsWith("-")) throw new Error("插件标识不能以选项符号开头");
   if (/^file:/i.test(spec)) throw new Error("不接受 file: 插件地址，请选择工作区内的本地目录");
   if (path.isAbsolute(spec)) return assertAllowedLocalPath(spec, { permitExecutable: true });
-  if (/^\.{1,2}[\\\/]/.test(spec)) {
+  if (/^\.{1,2}[\\/]/.test(spec)) {
     return assertAllowedLocalPath(path.resolve(workspaceCliCwd(), spec), { permitExecutable: true });
   }
   return spec;
@@ -445,7 +469,7 @@ function send(channel, payload) {
       if (entry) {
         const agentBusy = entry.client.isBusy();
         entry.busy = agentBusy;
-        payload = { ...payload, agentBusy };
+        payload = { ...payload, agentBusy, backgroundBusy: !!entry.client.backgroundTurn };
         if (agentBusy && payload.state === "ready") {
           payload.state = "working";
           payload.detail = "任务运行中…";
@@ -1089,7 +1113,7 @@ function createWindow() {
     height: b.height || 700,
     minWidth: 800,
     minHeight: 520,
-    title: "Grok Desktop",
+    title: `Grok Desktop v${DESKTOP_VERSION}`,
     icon: iconPath || undefined,
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0b0b0c" : "#f5f5f7",
     show: false,
@@ -1112,6 +1136,12 @@ function createWindow() {
   }
 
   mainWindow = new BrowserWindow(winOpts);
+  const desktopTitle = `Grok Desktop v${DESKTOP_VERSION}`;
+  mainWindow.setTitle(desktopTitle);
+  mainWindow.on("page-title-updated", (event) => {
+    event.preventDefault();
+    if (!mainWindow.isDestroyed()) mainWindow.setTitle(desktopTitle);
+  });
 
   if (process.platform === "win32") {
     try {
@@ -1289,6 +1319,15 @@ function decodedB64Bytes(b64) {
   return Math.max(0, Math.floor((s.length * 3) / 4) - pad);
 }
 
+function checkedWorkingDirectory(cwd) {
+  if (typeof cwd !== "string" || !cwd || !path.isAbsolute(cwd) ||
+      (process.platform === "win32" && path.parse(cwd).root.length < 3) ||
+      !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(cwd ? `工作目录不存在或无法访问：${cwd}` : "请先选择工作目录");
+  }
+  return path.resolve(cwd);
+}
+
 function isDeadCliError(err) {
   const msg = String(err && (err.message || err) || "");
   return /Grok process exited|Grok process not running|EPIPE|write failed/i.test(msg);
@@ -1299,8 +1338,7 @@ async function reviveAgent(sessionId) {
   const selectedModel = prev?.client?.currentModelId;
   const selectedEffort = prev?.client?.currentEffort;
   const found = findSession(sessionId);
-  const rawCwd = (prev && prev.cwd) || (found && found.cwd) || "";
-  const cwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : defaultCwd();
+  const cwd = checkedWorkingDirectory(found?.cwd || prev?.cwd || defaultCwd());
   try {
     disposeAgent(sessionId);
   } catch {
@@ -1549,7 +1587,7 @@ async function ensureAgent(sessionId, cwd) {
   const live = existing?.client;
   // A process can be up before session/load assigns sessionId. Reuse it.
   // Disposing here used to race the in-flight load and leave nothing to send to.
-  if (live?.started && live.proc && !live.disposing && !live.suspended) {
+  if (live?.started && live.proc && !live.disposing && !live.suspended && path.relative(live.cwd, cwd) === "") {
     if (!live.sessionId || live.sessionId === sessionId) {
       touchAgent(sessionId);
       return live;
@@ -1695,7 +1733,7 @@ handleIpc("sessions:rewind", async (_e, { sessionId } = {}) => {
   const sid = sessionId || activeSessionId;
   if (!sid) return { ok: false, error: "no session" };
   const s = findSession(sid);
-  const cwd = s?.cwd && fs.existsSync(s.cwd) ? s.cwd : defaultCwd();
+  const cwd = checkedWorkingDirectory(s?.cwd || defaultCwd());
   try {
     getAgent(sid)?.cancel();
   } catch {
@@ -1893,14 +1931,14 @@ handleIpc("session:open", async (_e, { sessionId, soft } = {}) => {
     s = findSession(sessionId);
   }
   if (!s) throw new Error("磁盘上找不到该会话（可点刷新后再试）");
-  const cwd = s.cwd && fs.existsSync(s.cwd) ? s.cwd : defaultCwd();
+  const cwd = checkedWorkingDirectory(s.cwd || defaultCwd());
   log(`open session ${sessionId} cwd=${cwd} soft=${!!soft}`);
   activeSessionId = sessionId;
   activeSessionMeta = s;
 
   // Fast path: agent already live — never emit "connecting" (kills product feel on tab switch)
   const live = getAgent(sessionId);
-  if (live?.started && live.proc && live.sessionId === sessionId) {
+  if (live?.started && live.proc && live.sessionId === sessionId && path.relative(live.cwd, cwd) === "") {
     touchAgent(sessionId);
     const entry = getAgentEntry(sessionId);
     if (entry) entry.meta = s;
@@ -2014,12 +2052,14 @@ handleIpc("session:open", async (_e, { sessionId, soft } = {}) => {
 });
 
 handleIpc("session:new", async (_e, { cwd } = {}) => {
-  const workDir = cwd && fs.existsSync(cwd) ? cwd : defaultCwd();
-  log(`new session cwd=${workDir}`);
-  send("session:status", { state: "connecting", detail: "创建会话…" });
+  let client;
+  let registered = false;
   try {
+    const workDir = checkedWorkingDirectory(cwd);
+    log(`new session cwd=${workDir}`);
+    send("session:status", { state: "connecting", detail: "创建会话…" });
     evictLruAgents(null);
-    const client = await createClient(workDir);
+    client = await createClient(workDir);
     const res = await client.newSession();
     const sid = res.sessionId;
     wireAcpEvents(client, sid);
@@ -2031,6 +2071,7 @@ handleIpc("session:new", async (_e, { cwd } = {}) => {
     });
     activeSessionId = sid;
     registerAgent(sid, client, workDir, activeSessionMeta);
+    registered = true;
     try { await restorePreferredModel(client, settings.readGrokConfigSummary().defaultModel); }
     catch (err) { log(`restore preferred model failed: ${err.message}`); }
     try { await client.setEffort("xhigh"); } catch { /* keep supported CLI effort */ }
@@ -2049,6 +2090,7 @@ handleIpc("session:new", async (_e, { cwd } = {}) => {
       openIds: openAgentIds(),
     };
   } catch (err) {
+    if (client && !registered) client.dispose();
     send("session:status", { state: "error", detail: err.message });
     throw err;
   }
@@ -2064,11 +2106,11 @@ async function ensurePromptAgent(sessionId) {
     if (openingAgents.get(sessionId) === pending) break;
   }
   let client = getAgent(sessionId);
-  if (client?.suspended) client = await reviveAgent(sessionId);
-  if (client?.started && client.proc && client.sessionId === sessionId) return client;
-  const found = findSession(sessionId);
+  const found = findSession(sessionId) || getAgentEntry(sessionId)?.meta;
   if (!found) throw new Error("没有活动会话");
-  const cwd = found.cwd && fs.existsSync(found.cwd) ? found.cwd : defaultCwd();
+  const cwd = checkedWorkingDirectory(found.cwd || client?.cwd || defaultCwd());
+  if (client?.suspended) return reviveAgent(sessionId);
+  if (client?.started && client.proc && client.sessionId === sessionId && path.relative(client.cwd, cwd) === "") return client;
   client = await ensureAgent(sessionId, cwd);
   try {
     await client.loadSession(sessionId);
@@ -2091,9 +2133,7 @@ async function ensurePromptAgent(sessionId) {
  */
 handleIpc("session:prompt", async (_e, payload = {}) => {
   const sid = payload.sessionId || activeSessionId;
-  let client = getAgent(sid);
-  if (client?.suspended) client = await reviveAgent(sid);
-  if (!client || !client.sessionId) client = await ensurePromptAgent(sid);
+  const client = await ensurePromptAgent(sid);
   const entry = getAgentEntry(sid);
   if (entry?.busy || client.isBusy()) {
     throw new Error("该会话仍在处理上一轮，请稍候或使用队列");
@@ -2140,7 +2180,7 @@ handleIpc("session:prompt", async (_e, payload = {}) => {
       session: meta,
       sessionId: sid,
     });
-    return { ok: true, sessionId: sid };
+    return { ok: true, sessionId: sid, backgroundBusy: !!client.backgroundTurn };
   } catch (err) {
     if (client.suspended || getAgent(sid) !== client) return { ok: true, sessionId: sid, cancelled: true };
     if (entry) entry.busy = false;
@@ -2192,7 +2232,7 @@ handleIpc("session:prompt", async (_e, payload = {}) => {
         session: meta,
         sessionId: sid,
       });
-      return { ok: true, sessionId: sid, retried: true };
+      return { ok: true, sessionId: sid, retried: true, backgroundBusy: !!fresh.backgroundTurn };
     } catch (err2) {
       if (entry2) entry2.busy = false;
       const wrapped = err2 instanceof Error ? err2 : new Error(String(err2));
@@ -2221,6 +2261,27 @@ handleIpc("session:cancel", async (_e, { sessionId } = {}) => {
     sessionId: sid,
   });
   return { ok: true, sessionId: sid };
+});
+
+handleIpc("session:interject", async (_e, payload = {}) => {
+  const sid = payload.sessionId || activeSessionId;
+  const text = String(payload.text || "");
+  const client = getAgent(sid);
+  const entry = getAgentEntry(sid);
+  const runnable = client && client.sessionId && !client.suspended && !client.disposing;
+  const busy = runnable && ((entry && entry.busy) || (typeof client.isBusy === "function" && client.isBusy()));
+  if (!busy) return { ok: false, idle: true, sessionId: sid };
+  try {
+    const res = await client.interject(text);
+    return { ...res, sessionId: sid };
+  } catch (err) {
+    const code = err && err.code;
+    const msg = String((err && err.message) || err || "");
+    if (code === -32601 || /method not found/i.test(msg)) {
+      return { ok: false, unsupported: true, sessionId: sid };
+    }
+    return { ok: false, error: msg, sessionId: sid };
+  }
 });
 
 // ── Dialogs / files ────────────────────────────────────
@@ -2434,11 +2495,8 @@ handleIpc("shell:showItem", async (_e, p, hints) => {
 
 function workspaceCliCwd() {
   const fromActive = activeSessionMeta?.cwd || findSession(activeSessionId)?.cwd;
-  if (fromActive && fs.existsSync(fromActive)) return fromActive;
   const live = getAgentEntry(activeSessionId);
-  if (live?.cwd && fs.existsSync(live.cwd)) return live.cwd;
-  if (live?.client?.cwd && fs.existsSync(live.client.cwd)) return live.client.cwd;
-  return process.cwd();
+  return checkedWorkingDirectory(fromActive || live?.cwd || live?.client?.cwd || process.cwd());
 }
 
 function workspaceCliEnv() {
@@ -2797,6 +2855,7 @@ function readAccountProfile() {
   let email = "";
   let name = "";
   let userId = "";
+  let codingRetentionOptOut = null;
   try {
     if (fs.existsSync(authPath) && fs.statSync(authPath).size > 20) {
       loggedIn = true;
@@ -2806,6 +2865,9 @@ function readAccountProfile() {
         for (const [k, v] of Object.entries(obj)) {
           const lk = String(k).toLowerCase();
           if (/(token|secret|password|refresh|access|id_token|jwt|api[_-]?key)/i.test(lk)) continue;
+          if (typeof v === "boolean" && lk === "coding_data_retention_opt_out") {
+            codingRetentionOptOut = v;
+          }
           if (typeof v === "string") {
             const s = v.trim();
             if (!s || s.length > 120) continue;
@@ -2827,6 +2889,7 @@ function readAccountProfile() {
     email,
     name,
     userId,
+    codingRetentionOptOut,
     subscriptionTier: billing.subscriptionTier || billing.tier || "",
     reset: billing.reset || billing.resetAt || "",
   };
@@ -3063,6 +3126,7 @@ handleIpc("session:run-slash", async (_e, { command, args, sessionId } = {}) => 
     }
     return { ok: true, handled: "desktop", command: key === "usages" ? "usage" : key, args: args || "" };
   }
+  client = await ensurePromptAgent(sid);
   const text = args ? `/${cmd} ${args}` : `/${cmd}`;
   const meta = getAgentEntry(sid)?.meta || activeSessionMeta;
   const goalControl =
@@ -3103,7 +3167,7 @@ handleIpc("session:run-slash", async (_e, { command, args, sessionId } = {}) => 
       session: meta,
       sessionId: sid,
     });
-    return { ok: true };
+    return { ok: true, backgroundBusy: !!client.backgroundTurn };
   } catch (err) {
     if (client.suspended || getAgent(sid) !== client) return { ok: true, cancelled: true };
     if (stopGoal) client.suspend();

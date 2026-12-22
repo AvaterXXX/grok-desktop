@@ -42,13 +42,10 @@
           <button type="button" class="rail-item" data-view="memory" data-i18n="nav.memory">记忆</button>
           <button type="button" class="rail-item" data-view="skills" data-i18n="nav.skills">技能</button>
           <button type="button" class="rail-item" data-view="plugins" data-i18n="nav.plugins">插件</button>
+          <button type="button" id="btn-refresh" class="icon-btn rail-refresh" data-i18n-title="nav.refresh" title="刷新列表" aria-label="刷新列表">↻</button>
         </nav>
 
         <div class="session-panel" id="session-section">
-          <div class="panel-head">
-            <span data-i18n="nav.recent">最近会话</span>
-            <button type="button" id="btn-refresh" class="icon-btn" data-i18n-title="nav.refresh" title="刷新列表">↻</button>
-          </div>
           <div class="search-wrap">
             <label class="search-box" for="search">
               <span>⌕</span>
@@ -73,8 +70,9 @@
         <div id="view-chat" class="view active">
           <header class="topbar" id="topbar">
             <div class="topbar-left">
-              <h1 id="chat-title">欢迎使用 Grok Desktop</h1>
-              <p id="chat-sub" class="sub">选择左侧会话继续，或开始新对话</p>
+              <div id="session-tabs" class="session-tabs" role="tablist" data-i18n-aria-label="nav.tabs" aria-label="已打开的会话"></div>
+              <h1 id="chat-title" hidden>欢迎使用 Grok Desktop</h1>
+              <p id="chat-sub" class="sub" hidden>选择左侧会话继续，或开始新对话</p>
             </div>
             <div class="topbar-right">
               <div class="session-toolbar" id="session-toolbar">
@@ -93,27 +91,7 @@
                     <span id="plan-toggle-label" data-i18n="chat.plan">计划</span>
                     <span class="plan-badge tb-badge hidden" id="plan-badge">0</span>
                   </button>
-                  <span class="tb-sep" aria-hidden="true"></span>
-                  <button type="button" class="sa-btn tb-btn" id="btn-act-export" data-i18n-title="chat.exportHint" title="复制本会话 Markdown">
-                    <span class="sa-ico tb-ico" aria-hidden="true">
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.5v-1a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                    </span>
-                    <span data-i18n="chat.export">复制</span>
-                  </button>
-                  <button type="button" class="sa-btn tb-btn" id="btn-rename" data-i18n-title="chat.renameHint" title="重命名会话">
-                    <span class="sa-ico tb-ico" aria-hidden="true">
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M10.5 2.5 13.5 5.5 6 13H3v-3L10.5 2.5z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
-                    </span>
-                    <span data-i18n="chat.rename">重命名</span>
-                  </button>
-                  <button type="button" class="sa-btn tb-btn danger tb-danger" id="btn-delete" data-i18n-title="chat.deleteHint" title="删除会话">
-                    <span class="sa-ico tb-ico" aria-hidden="true">
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3.5 4.5h9M6 4.5V3h4v1.5M5.5 4.5l.5 8h4l.5-8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                    </span>
-                    <span data-i18n="chat.delete">删除</span>
-                  </button>
                 </div>
-                <div id="status-pill" class="status" data-state="idle" data-i18n="chat.ready">就绪</div>
               </div>
             </div>
           </header>
@@ -158,6 +136,8 @@
                   <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3.5 6.5 8 11l4.5-4.5"/>
                 </svg>
               </button>
+              <nav id="question-rail" class="question-rail" data-i18n-aria-label="nav.questions" aria-label="问题定位" hidden></nav>
+              <div id="question-tip" class="question-tip" role="tooltip" hidden></div>
             </div>
             <div id="side-docks" class="side-docks">
               <aside id="subagent-panel" class="sa-dock hidden" hidden aria-labelledby="subagent-panel-label">
@@ -423,6 +403,7 @@
               <button type="button" class="sn-item" data-panel="memory"><span data-i18n="settings.memory">记忆</span></button>
               <div class="sn-group" data-i18n="settings.group.security">权限与安全</div>
               <button type="button" class="sn-item" data-panel="permissions"><span data-i18n="settings.permissions">权限</span></button>
+              <button type="button" class="sn-item" data-panel="privacy"><span data-i18n="settings.privacy">隐私</span></button>
               <div class="sn-group" data-i18n="settings.group.integrations">集成</div>
               <button type="button" class="sn-item" data-panel="skills"><span data-i18n="settings.skills">Skills</span></button>
               <button type="button" class="sn-item" data-panel="plugins"><span data-i18n="settings.plugins">插件</span></button>
@@ -788,6 +769,23 @@
               <!-- legacy hidden fields kept for save pipeline -->
               <input type="hidden" id="set-permission" value="always-approve" />
               <input type="hidden" id="set-auto-approve" value="1" />
+            </div>
+
+            <div class="settings-panel" id="panel-privacy" data-panel="privacy">
+              <h1 data-i18n="settings.privacy">隐私</h1>
+              <p class="settings-lead" data-i18n="settings.privacyLead">零保留。打开后，编码请求不在服务端留下。</p>
+              <div class="scard">
+                <div class="scard-head" data-i18n="settings.privacyMode">隐私模式</div>
+                <div class="scard-row">
+                  <div>
+                    <div class="scard-title" data-i18n="settings.privacyStatus">当前状态</div>
+                    <div class="scard-desc" id="privacy-status">检测中…</div>
+                  </div>
+                </div>
+                <div class="scard-pad">
+                  <p class="scard-desc" id="privacy-detail" data-i18n="settings.privacyBody">视频成片需要有地方保存。这个开关开着时，服务端不代为保存，视频工具会直接拒绝。图片生成不受影响。开关在账号上，这一页只显示状态。</p>
+                </div>
+              </div>
             </div>
 
             <div class="settings-panel" id="panel-skills" data-panel="skills">

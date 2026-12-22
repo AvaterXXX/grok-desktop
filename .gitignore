@@ -23,9 +23,21 @@ docs/screenshots/*
 
 # Quarantined screenshots taken from a live session.
 _private-screenshots/
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/ready/
+/.exe/
+/.release-notes-*.md
 .shots-profile/
 shots-out.txt
 *.local.png
+
+# Native GPU client (GPUI). Electron packaging does not include this tree.
+/native/target/
+/native/dist/
+/native/crates/grok-native/desktop-ui.json
 
 # Built installers (upload via GitHub Releases only)
 release/**/*.exe

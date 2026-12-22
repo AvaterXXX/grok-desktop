@@ -30,9 +30,9 @@
             <button class="rail-item" type="button">记忆</button>
             <button class="rail-item" type="button">技能</button>
             <button class="rail-item" type="button">插件</button>
+            <button class="icon-btn rail-refresh" type="button">↻</button>
           </nav>
           <div class="session-panel">
-            <div class="panel-head"><span>最近会话</span><button class="icon-btn">↻</button></div>
             <label class="search-box"><span>⌕</span><input placeholder="搜索标题 / 全文…" /></label>
             <div class="session-list">
               <section class="project">
@@ -55,10 +55,19 @@
           <div id="view-chat" class="view active">
             <header class="topbar">
               <div class="topbar-left">
-                <h1>展示与长会话优化</h1>
-                <p class="sub">C:\workspace\grok-desktop</p>
+                <div class="session-tabs">
+                  <div class="session-tab active" role="tab">
+                    <button type="button" class="session-tab-main">
+                      <span class="session-tab-label">展示与长会话优化</span>
+                    </button>
+                  </div>
+                  <div class="session-tab" role="tab">
+                    <button type="button" class="session-tab-main">
+                      <span class="session-tab-label">修复历史消息顺序</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-              <div class="status" data-state="ready">就绪</div>
             </header>
             <div class="chat-body">
               <div class="thread-shell">

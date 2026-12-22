@@ -167,7 +167,9 @@ function hitsFor(record, suffix) {
   for (const file of record.files) {
     const norm = file.toLowerCase();
     const base = path.basename(norm);
-    const ok = single ? base.endsWith(tail) : (norm.endsWith(sep + tail) || norm.endsWith("/" + tail));
+    const ok = single
+      ? base.endsWith(tail)
+      : norm.endsWith(sep + tail) || norm.endsWith("/" + tail);
     if (!ok) continue;
     hits.push(file);
     if (hits.length > 1) break;
@@ -251,7 +253,8 @@ async function locateDeep(full) {
     if (parent === dir) return null;
     dir = parent;
   }
-  if (!dir || comparableDir(dir) === comparableDir(root) || tooBroad(dir) || isRemote(dir)) return null;
+  if (!dir || comparableDir(dir) === comparableDir(root) || tooBroad(dir) || isRemote(dir))
+    return null;
   if (!fs.existsSync(dir)) return null;
   const record = await indexAnchor(dir);
   if (!record || record.incomplete) return null;
@@ -261,11 +264,13 @@ async function locateDeep(full) {
 
 async function locateNamedInDirs(dirs, baseName) {
   const want = String(baseName || "").toLowerCase();
-  if (!want || want.includes("/") || want.includes("\\") || want === "." || want === "..") return [];
+  if (!want || want.includes("/") || want.includes("\\") || want === "." || want === "..")
+    return [];
   const hits = [];
   const seen = new Set();
   for (const dir of Array.isArray(dirs) ? dirs : []) {
-    if (typeof dir !== "string" || !dir || isRemote(dir) || tooBroad(dir) || !fs.existsSync(dir)) continue;
+    if (typeof dir !== "string" || !dir || isRemote(dir) || tooBroad(dir) || !fs.existsSync(dir))
+      continue;
     let record;
     try {
       record = await indexAnchor(dir);
@@ -284,4 +289,102 @@ async function locateNamedInDirs(dirs, baseName) {
   return hits;
 }
 
-module.exports = { locateExistingPath, locateDeep, locateNamedInDirs };
+function pathsNamedInText(text, baseName) {
+  const want = String(baseName || "");
+  const slash = String.fromCharCode(47);
+  const sep = String.fromCharCode(92);
+  if (!want || want.includes(slash) || want.includes(sep) || want === "." || want === "..")
+    return [];
+  let normalized = String(text || "");
+  for (let pass = 0; pass < 4 && normalized.includes(sep + sep); pass += 1) {
+    normalized = normalized.split(sep + sep).join(sep);
+  }
+  const lower = normalized.toLowerCase();
+  const needle = want.toLowerCase();
+  const hits = [];
+  const seen = new Set();
+  let from = 0;
+  while (hits.length < 8) {
+    const at = lower.indexOf(needle, from);
+    if (at < 0) break;
+    const next = at + needle.length;
+    from = next;
+    const after = lower.charCodeAt(next);
+    if (
+      after === 47 ||
+      after === 92 ||
+      after === 46 ||
+      after === 95 ||
+      (after >= 48 && after <= 57) ||
+      (after >= 97 && after <= 122)
+    )
+      continue;
+    if (at === 0) continue;
+    if (normalized.charCodeAt(at - 1) !== 47 && normalized.charCodeAt(at - 1) !== 92) continue;
+    let i = at - 2;
+    while (i >= 1) {
+      const code = normalized.charCodeAt(i);
+      if (code === 47 || code === 92) {
+        i -= 1;
+        continue;
+      }
+      if (code === 58) {
+        const drive = normalized.charCodeAt(i - 1);
+        const letter = (drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122);
+        const prev = i >= 2 ? normalized.charCodeAt(i - 2) : 0;
+        const boundary =
+          i === 1 ||
+          prev <= 32 ||
+          prev === 34 ||
+          prev === 39 ||
+          prev === 40 ||
+          prev === 91 ||
+          prev === 60 ||
+          prev === 61;
+        if (letter && boundary) {
+          const full = normalized.slice(i - 1, next);
+          const key = full.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            hits.push(full);
+          }
+        }
+        break;
+      }
+      if (code <= 32 || code === 34 || code === 39 || code === 60 || code === 62 || code === 124)
+        break;
+      i -= 1;
+    }
+  }
+  return hits;
+}
+
+function existingPathsNamed(resolved, hints) {
+  const suffix = missingSuffix(resolved);
+  const hits = [];
+  const seen = new Set();
+  for (const hint of Array.isArray(hints) ? hints : []) {
+    if (typeof hint !== "string" || isRemote(hint)) continue;
+    let candidate;
+    try {
+      candidate = statPath(path.resolve(hint));
+    } catch {
+      continue;
+    }
+    if (!matchesRequest(candidate, suffix)) continue;
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    hits.push(candidate);
+    if (hits.length >= 8) break;
+  }
+  return hits;
+}
+
+module.exports = {
+  locateExistingPath,
+  locateDeep,
+  locateNamedInDirs,
+  pathsNamedInText,
+  existingPathsNamed,
+};

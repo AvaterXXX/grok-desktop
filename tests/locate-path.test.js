@@ -5,7 +5,13 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { locateExistingPath, locateDeep, locateNamedInDirs } = require("../src/locate-path");
+const {
+  locateExistingPath,
+  locateDeep,
+  locateNamedInDirs,
+  pathsNamedInText,
+  existingPathsNamed,
+} = require("../src/locate-path");
 
 function make() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gd-locate-"));
@@ -156,7 +162,10 @@ test("two copies of the same name in a project are both returned", async () => {
     fs.writeFileSync(path.join(picked, "87FE.json"), "b");
     const hits = await locateNamedInDirs([path.join(made.dir, "sibling")], "87FE.json");
     assert.equal(hits.length, 2);
-    assert.deepEqual(hits.map((file) => path.basename(path.dirname(file))).sort(), ["data", "picked"]);
+    assert.deepEqual(hits.map((file) => path.basename(path.dirname(file))).sort(), [
+      "data",
+      "picked",
+    ]);
   } finally {
     fs.rmSync(made.dir, { recursive: true, force: true });
   }
@@ -168,4 +177,35 @@ test("a UNC path is not stated", () => {
   const started = Date.now();
   assert.equal(locateExistingPath(unc), null);
   assert.ok(Date.now() - started < 500);
+});
+
+test("a transcript path with escaped separators names the clicked file", () => {
+  const bs = String.fromCharCode(92);
+  const file = [
+    "C:",
+    "Users",
+    "demo",
+    "AppData",
+    "Roaming",
+    "example_app",
+    "sample_settings_v4.json",
+  ].join(bs);
+  const raw = 'LIB = Path(r"' + file.split(bs).join(bs + bs) + '")';
+  assert.deepEqual(pathsNamedInText(raw, "sample_settings_v4.json"), [file]);
+  const rawBak = raw.replace("sample_settings_v4.json", "sample_settings_v4.json.bak");
+  assert.deepEqual(pathsNamedInText(rawBak, "sample_settings_v4.json"), []);
+});
+
+test("only transcript paths that exist are opened", () => {
+  const made = make();
+  try {
+    const real = path.join(made.dir, "real.json");
+    fs.writeFileSync(real, "{}");
+    const missing = path.join(made.dir, "missing", "real.json");
+    const asked = path.join(made.proj, "real.json");
+    const hits = existingPathsNamed(asked, [missing, real]);
+    assert.deepEqual(hits, [real]);
+  } finally {
+    fs.rmSync(made.dir, { recursive: true, force: true });
+  }
 });

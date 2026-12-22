@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GPU 移植进度</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --paper: #f3efe6;
+        --ink: #1c1915;
+        --muted: #5c574e;
+        --dim: #7a7468;
+        --rule: #ddd4c6;
+        --card: #fffcf7;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        background: var(--paper);
+        font:
+          14px/1.5 "Microsoft YaHei UI",
+          "Segoe UI",
+          sans-serif;
+      }
+      header {
+        background: #1c1915;
+        color: #f6f1e8;
+        padding: 28px 36px 22px;
+      }
+      .eyebrow {
+        margin: 0 0 14px;
+        font-size: 12px;
+        letter-spacing: 0.14em;
+        color: #c8bba8;
+      }
+      .figures {
+        display: grid;
+        grid-template-columns: 1.5fr repeat(4, 1fr);
+        gap: 18px;
+      }
+      .figures b {
+        display: block;
+        font-size: 40px;
+        line-height: 1;
+        font-weight: 560;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.03em;
+      }
+      .figures span {
+        display: block;
+        margin-top: 6px;
+        color: #c8bba8;
+        font-size: 12px;
+      }
+      .figures .unit {
+        font-size: 16px;
+        font-weight: 500;
+        margin-left: 4px;
+      }
+      .working {
+        margin: 16px 0 0;
+        color: #e6dccb;
+        max-width: 820px;
+      }
+      .bars {
+        margin-top: 16px;
+      }
+      .bar {
+        display: flex;
+        height: 8px;
+        background: #3a342c;
+      }
+      .bar i {
+        display: block;
+        height: 100%;
+      }
+      .bar .done {
+        background: #f6f1e8;
+      }
+      .bar .partial {
+        background: #b9a48a;
+      }
+      .bar-label {
+        margin: 6px 0 0;
+        color: #c8bba8;
+        font-size: 12px;
+      }
+      .sheet {
+        padding: 18px 36px 48px;
+      }
+      .tools {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        align-items: center;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--rule);
+      }
+      .tools button {
+        background: transparent;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
+        padding: 8px 0;
+        color: var(--muted);
+        cursor: pointer;
+        font: inherit;
+      }
+      .tools button.on {
+        color: var(--ink);
+        border-bottom-color: var(--ink);
+      }
+      input,
+      select {
+        font: inherit;
+        color: var(--ink);
+        background: transparent;
+        border: 0;
+        border-bottom: 1px solid var(--rule);
+        border-radius: 0;
+        padding: 6px 0;
+      }
+      input[type="search"] {
+        min-width: 180px;
+      }
+      .pager {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin: 14px 0;
+      }
+      .pager button {
+        font: inherit;
+        background: transparent;
+        border: 0;
+        color: var(--muted);
+        cursor: pointer;
+        padding: 4px 2px;
+      }
+      .pager .num.on {
+        color: var(--ink);
+        border-bottom: 2px solid var(--ink);
+      }
+      article {
+        border-bottom: 1px solid var(--rule);
+      }
+      .head {
+        width: 100%;
+        text-align: left;
+        border: 0;
+        background: transparent;
+        padding: 14px 0;
+        display: grid;
+        grid-template-columns: 52px 1fr auto;
+        gap: 16px;
+        align-items: start;
+        cursor: pointer;
+        font: inherit;
+        color: inherit;
+      }
+      .side {
+        color: var(--dim);
+        font-size: 12px;
+        padding-top: 2px;
+      }
+      .pair {
+        min-width: 0;
+      }
+      .line {
+        display: flex;
+        justify-content: space-between;
+        gap: 16px;
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      .line em {
+        font-style: normal;
+        font-variant-numeric: tabular-nums;
+        min-width: 92px;
+        font-weight: 650;
+      }
+      .mark {
+        font-size: 13px;
+        white-space: nowrap;
+      }
+      .mark.done {
+        color: #1f6b3a;
+      }
+      .mark.partial {
+        color: #8a5a12;
+      }
+      .mark.todo {
+        color: var(--dim);
+      }
+      .note {
+        margin: -6px 0 12px 68px;
+        color: var(--muted);
+      }
+      .panes {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        padding: 0 0 16px 68px;
+      }
+      .pane {
+        min-width: 0;
+        background: #1c1915;
+        color: #f6f1e8;
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      .pane h2 {
+        margin: 0;
+        padding: 10px 12px;
+        font-size: 12px;
+        font-weight: 500;
+        color: #c8bba8;
+        border-bottom: 1px solid #3a342c;
+      }
+      pre {
+        margin: 0;
+        padding: 12px 14px;
+        max-height: 480px;
+        overflow: auto;
+        font:
+          12.5px/1.55 Consolas,
+          monospace;
+        white-space: pre;
+      }
+      .mini {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        padding: 8px 12px;
+        border-top: 1px solid #3a342c;
+        color: #c8bba8;
+        font-size: 12px;
+      }
+      .mini button {
+        font: inherit;
+        color: #f6f1e8;
+        background: transparent;
+        border: 0;
+        cursor: pointer;
+      }
+      .empty {
+        color: var(--dim);
+        padding: 18px 0;
+      }
+      @media (max-width: 980px) {
+        .figures {
+          grid-template-columns: 1fr 1fr;
+        }
+        .panes,
+        .note {
+          margin-left: 0;
+          padding-left: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <p class="eyebrow">GPU 移植对照</p>
+      <div class="figures" id="figures"></div>
+      <div class="bars">
+        <div class="bar" id="bar" aria-label="进度条">
+          <i class="done" id="done-bar"></i><i class="partial" id="partial-bar"></i>
+        </div>
+        <p class="bar-label" id="bar-label"></p>
+      </div>
+      <p class="working" id="working">正在读取文件清单…</p>
+    </header>
+    <div class="sheet">
+      <div class="tools">
+        <button type="button" data-filter="all" class="on">全部</button>
+        <button type="button" data-filter="frontend">前端</button>
+        <button type="button" data-filter="backend">后端</button>
+        <button type="button" data-filter="test">测试</button>
+        <button type="button" data-filter="script">脚本</button>
+        <button type="button" data-filter="rust">Rust</button>
+        <button type="button" data-filter="done">已完成</button>
+        <button type="button" data-filter="partial">进行中</button>
+        <button type="button" data-filter="todo">未开始</button>
+        <input id="q" type="search" placeholder="搜文件名" />
+        <select id="size">
+          <option value="6" selected>每页 6 个</option>
+          <option value="10">每页 10 个</option>
+          <option value="20">每页 20 个</option>
+        </select>
+        <span id="clock"></span>
+      </div>
+      <nav class="pager" id="pager-top"></nav>
+      <div id="list"></div>
+      <nav class="pager" id="pager-bottom"></nav>
+    </div>
+    <script>
+      const MARK = { done: "✓", partial: "○", todo: "·", hold: "保持", module: "模块" };
+      const LABEL = {
+        done: "已完成",
+        partial: "进行中",
+        todo: "未开始",
+        hold: "保持",
+        module: "Rust 模块",
+      };
+      const SIDE = {
+        frontend: "前端",
+        backend: "后端",
+        test: "测试",
+        script: "脚本",
+        rust: "Rust",
+        meta: "工程",
+      };
+      const state = {
+        files: [],
+        filter: "all",
+        q: "",
+        page: 1,
+        size: 6,
+        open: "",
+        leftAt: 1,
+        rightAt: 1,
+        rightPath: "",
+      };
+      const $ = (id) => document.getElementById(id);
+
+      function esc(text) {
+        return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+      function num(value) {
+        return Number(value || 0).toLocaleString("zh-CN");
+      }
+      function lineRows(file) {
+        const rows = [
+          '<div class="line"><em>' +
+            num(file.lines) +
+            " 行</em><span>" +
+            esc(file.path) +
+            "</span></div>",
+        ];
+        if (file.side === "rust") {
+          rows.push(
+            '<div class="line"><em>' +
+              (file.usedBy || []).length +
+              " 个</em><span>Electron 对照文件</span></div>",
+          );
+          return rows.join("");
+        }
+        const rust = file.rust || [];
+        if (!rust.length) {
+          rows.push('<div class="line"><em>0 行</em><span>还没有 Rust 对照</span></div>');
+        } else {
+          rust.forEach((item) =>
+            rows.push(
+              '<div class="line"><em>' +
+                num(item.lines) +
+                " 行</em><span>" +
+                esc(item.path) +
+                "</span></div>",
+            ),
+          );
+        }
+        return rows.join("");
+      }
+      function visible() {
+        const q = state.q.trim().toLowerCase();
+        return state.files.filter((file) => {
+          if (state.filter === "done" || state.filter === "partial" || state.filter === "todo") {
+            if (file.status !== state.filter) return false;
+          } else if (state.filter === "rust") {
+            if (file.side !== "rust") return false;
+          } else if (state.filter !== "all" && file.side !== state.filter) return false;
+          if (!q) return true;
+          const blob = (
+            file.path +
+            " " +
+            (file.note || "") +
+            " " +
+            (file.rust || []).map((item) => item.path).join(" ")
+          ).toLowerCase();
+          return blob.includes(q);
+        });
+      }
+      function pagesOf(rows) {
+        return Math.max(1, Math.ceil(rows.length / state.size));
+      }
+      function paintBar(data) {
+        const files = data.files || [];
+        const lines = (pred) => files.filter(pred).reduce((sum, file) => sum + file.lines, 0);
+        const allLines = lines(() => true);
+        const electron = lines((file) => file.side === "frontend" || file.side === "backend");
+        const rust = lines((file) => file.side === "rust");
+        const partialLines = lines((file) => file.status === "partial");
+        const todoLines = lines((file) => file.status === "todo");
+        const total = data.total || 1;
+        $("done-bar").style.width = (100 * data.done) / total + "%";
+        $("partial-bar").style.width = (100 * data.partial) / total + "%";
+        const cells = [
+          [num(allLines), "行", "清单里的源码"],
+          [num(electron), "行", "Electron 前端和后端"],
+          [num(rust), "行", "Rust 模块"],
+          [num(files.length), "个文件", "清单里的文件"],
+          [data.done + " / " + data.total, "个", "已经打对号的文件"],
+        ];
+        $("figures").innerHTML = cells
+          .map(
+            (cell) =>
+              "<div><b>" +
+              cell[0] +
+              '<span class="unit">' +
+              cell[1] +
+              "</span></b><span>" +
+              cell[2] +
+              "</span></div>",
+          )
+          .join("");
+        $("bar-label").textContent =
+          "按文件：" +
+          data.partial +
+          " 个进行中，里面有 " +
+          num(partialLines) +
+          " 行。未开始 " +
+          data.todo +
+          " 个文件，" +
+          num(todoLines) +
+          " 行。对号要等整份搬完。";
+        $("working").textContent = data.working || "没有正在改的说明。";
+        $("clock").textContent = "更新 " + new Date(data.updated).toLocaleTimeString();
+      }
+      function pager(rows) {
+        const pages = pagesOf(rows);
+        if (state.page > pages) state.page = pages;
+        const html = ['<button type="button" data-go="prev">上一页</button>'];
+        const start = Math.max(1, state.page - 3);
+        const end = Math.min(pages, start + 6);
+        for (let n = start; n <= end; n++) {
+          html.push(
+            '<button type="button" class="num' +
+              (n === state.page ? " on" : "") +
+              '" data-go="' +
+              n +
+              '">' +
+              n +
+              "</button>",
+          );
+        }
+        html.push('<button type="button" data-go="next">下一页</button>');
+        const shown = rows.reduce((sum, file) => sum + file.lines, 0);
+        html.push(
+          "<span>第 " +
+            state.page +
+            " / " +
+            pages +
+            " 页 · " +
+            rows.length +
+            " 个文件 · " +
+            num(shown) +
+            " 行</span>",
+        );
+        const text = html.join("");
+        $("pager-top").innerHTML = text;
+        $("pager-bottom").innerHTML = text;
+      }
+      function render() {
+        const rows = visible();
+        pager(rows);
+        const start = (state.page - 1) * state.size;
+        const slice = rows.slice(start, start + state.size);
+        if (!slice.length) {
+          $("list").innerHTML = '<p class="empty">这个筛选下面没有文件。</p>';
+          return;
+        }
+        $("list").innerHTML = slice
+          .map((file) => {
+            const open = state.open === file.path;
+            return (
+              '<article data-path="' +
+              esc(file.path) +
+              '"><button type="button" class="head"><span class="side">' +
+              SIDE[file.side] +
+              '</span><span class="pair">' +
+              lineRows(file) +
+              '</span><span class="mark ' +
+              file.status +
+              '">' +
+              (LABEL[file.status] || file.status) +
+              '</span></button><p class="note">' +
+              esc(file.note || "") +
+              "</p>" +
+              (open ? '<div class="panes" id="panes"></div>' : "") +
+              "</article>"
+            );
+          })
+          .join("");
+        if (state.open) fillPanes();
+      }
+      function currentFile() {
+        return state.files.find((file) => file.path === state.open);
+      }
+      async function loadCode(pane, path, offset, title) {
+        const box = document.createElement("section");
+        box.className = "pane";
+        if (!path) {
+          box.innerHTML = "<h2>" + esc(title) + '</h2><p class="empty">还没有对照文件。</p>';
+          pane.appendChild(box);
+          return;
+        }
+        const res = await fetch(
+          "/api/code?path=" + encodeURIComponent(path) + "&offset=" + offset + "&limit=120",
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          box.innerHTML =
+            "<h2>" + esc(title) + '</h2><p class="empty">' + esc(data.error || "读不到") + "</p>";
+          pane.appendChild(box);
+          return;
+        }
+        const page = Math.floor((data.offset - 1) / 120) + 1;
+        const pages = Math.max(1, Math.ceil(data.lines / 120));
+        const numbered = data.text
+          .split("\n")
+          .map((line, index) => String(data.offset + index).padStart(5, " ") + "  " + line)
+          .join("\n");
+        box.innerHTML =
+          "<h2>全文 " +
+          num(data.lines) +
+          " 行 · 本页 " +
+          data.offset +
+          "–" +
+          data.end +
+          " 行 · " +
+          esc(title) +
+          " · " +
+          esc(path) +
+          "</h2><pre>" +
+          esc(numbered) +
+          '</pre><div class="mini"><button type="button" data-code="prev" data-which="' +
+          (title === "原文件" ? "left" : "right") +
+          '">上一页</button><span>代码 ' +
+          page +
+          " / " +
+          pages +
+          " · 第 " +
+          data.offset +
+          "–" +
+          data.end +
+          ' 行</span><button type="button" data-code="next" data-which="' +
+          (title === "原文件" ? "left" : "right") +
+          '">下一页</button></div>';
+        box.dataset.lines = String(data.lines);
+        pane.appendChild(box);
+      }
+      async function fillPanes() {
+        const file = currentFile();
+        const panes = $("panes");
+        if (!file || !panes) return;
+        panes.innerHTML = "";
+        if (file.side === "rust") {
+          const used = file.usedBy || [];
+          if (!state.rightPath || state.rightPath === file.path) state.rightPath = used[0] || "";
+          await loadCode(panes, state.rightPath, state.leftAt, "原文件");
+          await loadCode(panes, file.path, state.rightAt, "移植后");
+          return;
+        }
+        const choices = file.rust || [];
+        if (!state.rightPath || !choices.some((item) => item.path === state.rightPath))
+          state.rightPath = choices[0] ? choices[0].path : "";
+        await loadCode(panes, file.path, state.leftAt, "原文件");
+        await loadCode(panes, state.rightPath, state.rightAt, "移植后");
+        if (choices.length > 1) {
+          const pick = document.createElement("div");
+          pick.className = "mini";
+          pick.innerHTML =
+            "移植后文件 " +
+            choices
+              .map(
+                (item) =>
+                  '<button type="button" data-rust="' +
+                  esc(item.path) +
+                  '">' +
+                  esc(item.path.split("/").pop()) +
+                  "</button>",
+              )
+              .join(" ");
+          panes.appendChild(pick);
+        }
+      }
+      let signature = "";
+      async function refresh() {
+        const res = await fetch("/api/state");
+        const data = await res.json();
+        state.files = data.files || [];
+        paintBar(data);
+        const next = data.files
+          .map((file) => file.path + ":" + file.lines + ":" + file.status + ":" + file.note)
+          .join("\n");
+        if (next !== signature) {
+          signature = next;
+          render();
+        }
+      }
+      document.addEventListener("click", (event) => {
+        const filter = event.target.closest("[data-filter]");
+        if (filter) {
+          state.filter = filter.dataset.filter;
+          state.page = 1;
+          document
+            .querySelectorAll("[data-filter]")
+            .forEach((button) => button.classList.toggle("on", button === filter));
+          render();
+          return;
+        }
+        const go = event.target.closest("[data-go]");
+        if (go) {
+          const rows = visible();
+          const pages = pagesOf(rows);
+          if (go.dataset.go === "prev") state.page = Math.max(1, state.page - 1);
+          else if (go.dataset.go === "next") state.page = Math.min(pages, state.page + 1);
+          else state.page = Number(go.dataset.go);
+          render();
+          return;
+        }
+        const head = event.target.closest(".head");
+        if (head) {
+          const id = head.parentElement.dataset.path;
+          state.open = state.open === id ? "" : id;
+          state.leftAt = 1;
+          state.rightAt = 1;
+          state.rightPath = "";
+          render();
+          return;
+        }
+        const rust = event.target.closest("[data-rust]");
+        if (rust) {
+          state.rightPath = rust.dataset.rust;
+          state.rightAt = 1;
+          fillPanes();
+          return;
+        }
+        const code = event.target.closest("[data-code]");
+        if (code) {
+          const box = code.closest(".pane");
+          const lines = Number(box && box.dataset.lines) || 0;
+          const which = code.dataset.which;
+          const key = which === "left" ? "leftAt" : "rightAt";
+          const next = state[key] + (code.dataset.code === "next" ? 120 : -120);
+          state[key] = Math.max(1, Math.min(next, Math.max(1, lines - 119)));
+          fillPanes();
+        }
+      });
+      $("q").addEventListener("input", () => {
+        state.q = $("q").value;
+        state.page = 1;
+        render();
+      });
+      $("size").addEventListener("change", () => {
+        state.size = Number($("size").value);
+        state.page = 1;
+        render();
+      });
+      refresh();
+      setInterval(refresh, 2000);
+    </script>
+  </body>
+</html>

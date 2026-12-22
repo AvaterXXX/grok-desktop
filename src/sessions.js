@@ -51,6 +51,100 @@ function sessionsRoot() {
   return path.join(grokHome(), "sessions");
 }
 
+/**
+ * Directory name Grok CLI 1.0.73 uses for one cwd.
+ * encodeURIComponent leaves ! ' ( ) * raw. The CLI percent-encodes them, so a
+ * path such as "Program Files (x86)" used to get a second sidebar row.
+ */
+function sessionGroupName(cwd) {
+  return encodeURIComponent(String(cwd || "")).replace(/[!'()*]/g, (ch) => {
+    return "%" + ch.charCodeAt(0).toString(16).toUpperCase();
+  });
+}
+
+function sessionDirsForId(sessionId) {
+  if (!sessionId) return [];
+  const root = sessionsRoot();
+  if (!fs.existsSync(root)) return [];
+  const out = [];
+  const direct = path.join(root, sessionId);
+  if (fs.existsSync(path.join(direct, "summary.json"))) out.push(direct);
+  let groups;
+  try {
+    groups = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const group of groups) {
+    if (!group.isDirectory()) continue;
+    const dir = path.join(root, group.name, sessionId);
+    if (fs.existsSync(path.join(dir, "summary.json"))) out.push(dir);
+  }
+  return out;
+}
+
+/** Prefer the directory the CLI can load. Desktop-only title stubs rank lowest. */
+function sessionDirRank(dir, cwd) {
+  let rank = 0;
+  if (fs.existsSync(path.join(dir, "chat_history.jsonl"))) rank += 8;
+  if (fs.existsSync(path.join(dir, "updates.jsonl"))) rank += 8;
+  if (cwd && path.basename(path.dirname(dir)) === sessionGroupName(cwd)) rank += 2;
+  return rank;
+}
+
+function bestSessionDir(dirs, cwd) {
+  let best = null;
+  let bestRank = -1;
+  for (const dir of dirs) {
+    const rank = sessionDirRank(dir, cwd);
+    if (rank > bestRank) {
+      best = dir;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+function isShadowSessionDir(dir) {
+  return (
+    !fs.existsSync(path.join(dir, "chat_history.jsonl")) &&
+    !fs.existsSync(path.join(dir, "updates.jsonl"))
+  );
+}
+
+function removeSessionDir(dir) {
+  const root = path.resolve(sessionsRoot());
+  const resolved = path.resolve(dir);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    throw new Error("拒绝删除：路径不在会话目录内");
+  }
+  fs.rmSync(resolved, { recursive: true, force: true });
+}
+
+function adoptDesktopFiles(fromDir, toDir) {
+  for (const name of ["desktop-ui.json", "desktop-goal.json", "desktop-plan.json"]) {
+    const src = path.join(fromDir, name);
+    const dest = path.join(toDir, name);
+    if (!fs.existsSync(src) || fs.existsSync(dest)) continue;
+    try {
+      fs.copyFileSync(src, dest);
+    } catch {
+      /* the session title still has to land on the directory the CLI loads */
+    }
+  }
+}
+
+function dedupeSessionRows(rows) {
+  const best = new Map();
+  for (const row of rows) {
+    const prev = best.get(row.id);
+    if (!prev || sessionDirRank(row.dir, row.cwd) > sessionDirRank(prev.dir, prev.cwd)) {
+      best.set(row.id, row);
+    }
+  }
+  return rows.filter((row) => best.get(row.id) === row);
+}
+
 function safeReadJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -213,11 +307,12 @@ function sessionRowFromSummary(full, data) {
 }
 
 function cacheSessionRows(root, rows) {
-  rows.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+  const unique = dedupeSessionRows(rows);
+  unique.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   sessionIndexCache = {
     root,
-    rows,
-    byId: new Map(rows.map((row) => [row.id, row])),
+    rows: unique,
+    byId: new Map(unique.map((row) => [row.id, row])),
     at: Date.now(),
   };
   return sessionIndexCache;
@@ -322,7 +417,11 @@ function collectSessionRowsSync(root) {
     let entries = cachedDirEntries(dir, stat);
     if (!entries) {
       try {
-        entries = storeDirEntries(dir, stat, toDirEntries(fs.readdirSync(dir, { withFileTypes: true })));
+        entries = storeDirEntries(
+          dir,
+          stat,
+          toDirEntries(fs.readdirSync(dir, { withFileTypes: true })),
+        );
       } catch {
         continue;
       }
@@ -334,7 +433,8 @@ function collectSessionRowsSync(root) {
       if (row) rows.push(row);
       continue;
     }
-    for (const child of childSessionDirs(dir, entries, depth)) stack.push({ dir: child, depth: depth + 1 });
+    for (const child of childSessionDirs(dir, entries, depth))
+      stack.push({ dir: child, depth: depth + 1 });
   }
   return rows;
 }
@@ -526,15 +626,30 @@ function acpContentText(content) {
 }
 
 function compactToolOutput(update, maxChars) {
-  const content = acpContentText(update?.content);
+  const raw = update && update.rawOutput;
+  let decoded = raw;
+  if (raw && typeof raw === "object") {
+    try {
+      decoded = require("../renderer/tool-presentation").decodeToolBytes(raw);
+    } catch {
+      decoded = raw;
+    }
+  }
+  const stream =
+    decoded && typeof decoded === "object"
+      ? [decoded.stdout, decoded.stderr, decoded.output]
+          .filter((item) => typeof item === "string" && item.trim())
+          .join("\n")
+      : "";
+  if (stream) return truncate(stream, maxChars);
+  const content = acpContentText(update && update.content);
   if (content) return truncate(content, maxChars);
-  const raw = update?.rawOutput;
-  if (raw == null) return "";
-  if (typeof raw === "string") return truncate(raw, maxChars);
+  if (typeof decoded === "string") return truncate(decoded, maxChars);
+  if (decoded == null) return "";
   try {
-    return truncate(JSON.stringify(raw), maxChars);
+    return truncate(JSON.stringify(decoded), maxChars);
   } catch {
-    return truncate(String(raw), maxChars);
+    return truncate(String(decoded), maxChars);
   }
 }
 
@@ -896,7 +1011,7 @@ function applyChatRow(state, row) {
   const maxChars = state.maxChars;
   if (type === "system") return;
   if (type === "user") {
-    if (row.synthetic_reason) return;
+    if (row.synthetic_reason && row.synthetic_reason !== "interjection") return;
     const text = truncate(cleanUserText(extractTextContent(row.content)), maxChars);
     if (text) messages.push({ role: "user", text, ...(createdAt ? { createdAt } : {}) });
     return;
@@ -1090,44 +1205,42 @@ function findSession(sessionId) {
   if (sessionIndexCache?.root === root && sessionIndexCache.byId.has(sessionId)) {
     return stripInternalFlag(sessionIndexCache.byId.get(sessionId));
   }
-  if (!fs.existsSync(root)) return null;
-  // Sessions are `<root>/<group>/<id>/summary.json`. Read the directories the
-  // index already discovered for this id instead of walking the whole tree
-  // again — the old fallback re-scanned every directory (including each
-  // session's assets/subagents) and then re-listed the index on top of it.
-  const summary = path.join(root, sessionId, "summary.json");
-  if (fs.existsSync(summary)) {
-    const row = sessionRowFromSummary(summary, safeReadJson(summary));
-    if (row) return stripInternalFlag(row);
-  }
-  let groups;
-  try {
-    groups = fs.readdirSync(root, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  for (const group of groups) {
-    if (!group.isDirectory()) continue;
-    const dir = path.join(root, group.name, sessionId);
-    const file = path.join(dir, "summary.json");
-    if (!fs.existsSync(file)) continue;
-    const row = sessionRowFromSummary(file, safeReadJson(file));
-    if (row) return stripInternalFlag(row);
-  }
-  return null;
+  const dirs = sessionDirsForId(sessionId);
+  if (!dirs.length) return null;
+  const cwd = dirs
+    .map((dir) => safeReadJson(path.join(dir, "summary.json"))?.info?.cwd)
+    .find(Boolean);
+  const dir = bestSessionDir(dirs, cwd);
+  if (!dir) return null;
+  const file = path.join(dir, "summary.json");
+  const row = sessionRowFromSummary(file, safeReadJson(file));
+  return row ? stripInternalFlag(row) : null;
 }
 
 /** Ensure a session appears in the sidebar immediately after create. */
 function ensureSessionSummary({ id, cwd, title }) {
   if (!id) throw new Error("missing session id");
   const workDir = cwd || defaultCwd();
-  const group = encodeURIComponent(workDir);
-  const dir = path.join(sessionsRoot(), group, id);
+  const existing = sessionDirsForId(id);
+  const found = bestSessionDir(existing, workDir);
+  const dir = found || path.join(sessionsRoot(), sessionGroupName(workDir), id);
   fs.mkdirSync(dir, { recursive: true });
+  const chosenRank = sessionDirRank(dir, workDir);
+  for (const extra of existing) {
+    if (path.resolve(extra) === path.resolve(dir)) continue;
+    if (!isShadowSessionDir(extra)) continue;
+    if (sessionDirRank(extra, workDir) >= chosenRank) continue;
+    try {
+      adoptDesktopFiles(extra, dir);
+      removeSessionDir(extra);
+    } catch {
+      /* a leftover title stub must not block the real session */
+    }
+  }
   const summaryPath = path.join(dir, "summary.json");
   const now = new Date().toISOString();
   let data = safeReadJson(summaryPath) || {};
-  data.info = { id, cwd: workDir, ...(data.info || {}) };
+  data.info = { ...(data.info || {}), id, cwd: workDir };
   data.generated_title = title || data.generated_title || "新对话";
   data.session_summary = data.session_summary || data.generated_title;
   data.created_at = data.created_at || now;
@@ -1194,15 +1307,9 @@ function rewindLastUserTurn(sessionId) {
 }
 
 function deleteSessionDir(sessionId) {
-  const s = findSession(sessionId);
-  if (!s) throw new Error("会话不存在");
-  // safety: only delete under sessions root
-  const root = path.resolve(sessionsRoot());
-  const dir = path.resolve(s.dir);
-  if (!dir.startsWith(root + path.sep) && dir !== root) {
-    throw new Error("拒绝删除：路径不在会话目录内");
-  }
-  fs.rmSync(dir, { recursive: true, force: true });
+  const dirs = sessionDirsForId(sessionId);
+  if (!dirs.length) throw new Error("会话不存在");
+  for (const dir of dirs) removeSessionDir(dir);
   invalidateSessionIndex();
   return { ok: true, id: sessionId };
 }
@@ -1429,6 +1536,7 @@ function saveSessionUi(sessionDir, info) {
 module.exports = {
   grokHome,
   sessionsRoot,
+  sessionGroupName,
   listSessions,
   listSessionsAsync,
   invalidateSessionIndex,

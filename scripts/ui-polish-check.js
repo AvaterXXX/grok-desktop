@@ -383,7 +383,12 @@ function main() {
   assert.ok(TF.formatAbsoluteTime(today, { locale: "en", now }).startsWith("Today"));
   assert.strictEqual(TF.formatMessageTime(today, { locale: "zh", now }), "09:03");
   assert.strictEqual(TF.formatMessageTime(today, { locale: "en", now }), "9:03 AM");
-  assert.ok(TF.formatMessageTime(earlier, { locale: "zh", now }).includes("3月5日"));
+  assert.strictEqual(TF.formatMessageTime(yest, { locale: "zh", now }), "2026年7月21日 14:30");
+  assert.strictEqual(TF.formatMessageTime(earlier, { locale: "en", now }), "2026/3/5 8:07 AM");
+  assert.strictEqual(
+    TF.formatMessageTime(lastYear, { locale: "zh-Hant", now }),
+    "2025年12月1日 10:00",
+  );
   assert.strictEqual(TF.formatDuration(12_000, { locale: "zh" }), "12秒");
   assert.ok(TF.formatDuration(83_000, { locale: "zh" }).includes("1分"));
   assert.ok(TF.formatDuration(83_000, { locale: "zh" }).includes("23秒"));
@@ -408,10 +413,11 @@ function main() {
   assert.ok(html.includes("session-toolbar"), "session-toolbar wrapper");
   assert.ok(/class="[^"]*\bsa-btn\b[^"]*"/.test(html), "unified sa-btn controls");
   assert.ok(html.includes('id="btn-plan-toggle"') && html.includes("sa-btn"), "plan is sa-btn");
-  assert.ok(html.includes('id="btn-act-export"') && html.includes("sa-btn"), "export is sa-btn");
-  assert.ok(html.includes('id="btn-rename"'), "rename wired");
-  assert.ok(html.includes('id="btn-delete"') && html.includes("danger"), "delete danger");
-  assert.ok(html.includes('id="status-pill"'), "status pill");
+  assert.ok(html.includes('id="session-tabs"'), "open sessions are tabs");
+  assert.ok(!html.includes('id="btn-act-export"'), "copy is not on the top bar");
+  assert.ok(!html.includes('id="btn-rename"'), "rename is not on the top bar");
+  assert.ok(!html.includes('id="btn-delete"'), "delete is not on the top bar");
+  assert.ok(!html.includes('id="status-pill"'), "running status is not on the top bar");
   assert.ok(!/class="btn plan-btn"/.test(html), "old plan-btn CTA class removed from HTML");
 
   console.log("[ui-polish] i18n ship blockers…");
@@ -506,7 +512,7 @@ function main() {
   console.log("[ui-polish] app.js wiring…");
   const app = read("renderer/app.js");
   assert.ok(app.includes("btn-plan-toggle") || app.includes("planToggle"));
-  assert.ok(app.includes("btn-act-export"));
+  assert.ok(app.includes("renderSessionTabs"));
   assert.ok(app.includes("resolveDesktopRoute"));
   assert.ok(app.includes("groupSlashCommands"));
   assert.ok(app.includes('case "open-settings"'));
