@@ -50,7 +50,8 @@ jobs:
       - name: Run native safety and lifecycle checks
         shell: powershell
         run: |
-          .\native\scripts\build-native.ps1 test --release --locked -- safe_mode_shows_the_cli restricted_desktop_mutation terminal_output_preserves terminal_job_starts queued_messages_restore failed_dispatch_preserves cli_prompt_uses_the_session_directory stop_detaches_old_events cache_hit_uses_one_cli
+          powershell.exe -NoProfile -File .\native\scripts\build-native.ps1 test --release --locked -- safe_mode_shows_the_cli restricted_desktop_mutation terminal_output_preserves terminal_job_starts queued_messages_restore failed_dispatch_preserves cli_prompt_uses_the_session_directory stop_detaches_old_events cache_hit_uses_one_cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and verify the native Windows package
         shell: powershell
         run: |

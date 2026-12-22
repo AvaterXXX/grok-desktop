@@ -178,5 +178,11 @@
   },
   "dependencies": {
     "bootstrap": "^5.3.8"
+  },
+  "overrides": {
+    "plist": "5.0.1",
+    "tar": "8.1.12",
+    "minimatch@>=7 <11.0.8": "11.0.21",
+    "semver@7.7.x": "7.8.6"
   }
 }
