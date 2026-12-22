@@ -39,7 +39,10 @@ function resolveAppIconFile(root, id, platform) {
 function shortcutUsesAppIcon(name, target) {
   const base = path.win32.basename(String(name || "")).toLowerCase();
   if (base === "grok desktop.lnk") return true;
-  const normalized = String(target || "").split("/").join("\\").toLowerCase();
+  const normalized = String(target || "")
+    .split("/")
+    .join("\\")
+    .toLowerCase();
   return normalized.endsWith("\\grok desktop.exe");
 }
 

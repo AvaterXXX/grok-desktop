@@ -136,10 +136,7 @@ test("history paging only renders the new page", () => {
     !/clearThread\(\)/.test(body),
     "paging must not clear the thread: that discarded the DOM being read",
   );
-  assert.ok(
-    body.includes("insertBefore"),
-    "the new page must be prepended to the existing nodes",
-  );
+  assert.ok(body.includes("insertBefore"), "the new page must be prepended to the existing nodes");
 });
 
 test("the sidebar rebuilds only on structural change", () => {
@@ -161,11 +158,7 @@ test("the sidebar rebuilds only on structural change", () => {
 
 test("scrollToLastUserPrompt keeps following the stream", () => {
   const intoView = functionSource("scrollTurnIntoView");
-  assert.match(
-    intoView,
-    /sticky = true/,
-    "opening or sending must default to sticky follow",
-  );
+  assert.match(intoView, /sticky = true/, "opening or sending must default to sticky follow");
   const jump = functionSource("scrollToPinnedPrompt");
   assert.ok(
     jump.includes("sticky: false"),

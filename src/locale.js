@@ -25,7 +25,8 @@
     const norm = systemTag(tag);
     if (!norm) return "en";
     if (SIMPLIFIED_EXACT.has(norm)) return "zh";
-    if (norm.startsWith("zh-hans-") || norm.startsWith("zh-cn-") || norm.startsWith("zh-sg-")) return "zh";
+    if (norm.startsWith("zh-hans-") || norm.startsWith("zh-cn-") || norm.startsWith("zh-sg-"))
+      return "zh";
     if (TRADITIONAL_EXACT.has(norm)) return "zh-Hant";
     if (
       norm.startsWith("zh-hant-") ||
@@ -53,7 +54,8 @@
     const src = saved && typeof saved === "object" ? saved : {};
     if (src.locale === "en") return { locale: "en", localeChosen: true };
     if (src.locale === "zh-Hant") return { locale: "zh-Hant", localeChosen: true };
-    if (src.localeChosen === true && src.locale === "zh") return { locale: "zh", localeChosen: true };
+    if (src.localeChosen === true && src.locale === "zh")
+      return { locale: "zh", localeChosen: true };
     return { locale: null, localeChosen: false };
   }
 

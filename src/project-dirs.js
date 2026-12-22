@@ -36,7 +36,9 @@
     for (const item of list) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const id = String(item.id || "").trim();
-      const name = String(item.name || "").trim().slice(0, 80);
+      const name = String(item.name || "")
+        .trim()
+        .slice(0, 80);
       if (!validProjectId(id) || !name || seenIds.has(id)) continue;
       const dirs = [];
       const seenDirs = new Set();

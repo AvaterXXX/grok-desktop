@@ -55,11 +55,12 @@ test("sidebar time follows the last conversation event, not a session load", (t)
     title: "GPUI",
     createdAt: "2026-10-08T09:39:08.000Z",
     updatedAt: "2026-10-15T17:01:43.774Z",
-    updates: [
-      packet(turnAt, "agent_message_chunk", { content: { text: "done" } }),
-      packet(turnAt, "turn_completed"),
-      packet(loadAt, "background_tasks", { tasks: [] }),
-    ].join("\n") + "\n",
+    updates:
+      [
+        packet(turnAt, "agent_message_chunk", { content: { text: "done" } }),
+        packet(turnAt, "turn_completed"),
+        packet(loadAt, "background_tasks", { tasks: [] }),
+      ].join("\n") + "\n",
   });
   writeSession(root, "empty", {
     title: "Empty",

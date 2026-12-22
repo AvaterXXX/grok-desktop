@@ -44,7 +44,11 @@ test("message file paths treat a Windows drive path as absolute", () => {
     activeId: null,
     activeMeta: { cwd: "C:\\proj\\" },
     sessions: [],
-    sessionUi: { get() { return null; } },
+    sessionUi: {
+      get() {
+        return null;
+      },
+    },
   });
   assert.equal(sandbox.resolveFilePath(null, "C:\\Users\\a\\b.txt"), "C:\\Users\\a\\b.txt");
   assert.equal(sandbox.resolveFilePath(null, "notes\\b.txt"), "C:\\proj/notes\\b.txt");
@@ -74,8 +78,14 @@ test("a Windows relative plugin spec stays on the local-path check", () => {
       return full;
     },
   });
-  assert.equal(sandbox.normalizePluginInstallSpec(".\\plugin"), path.resolve("C:\\work", ".\\plugin"));
-  assert.equal(sandbox.normalizePluginInstallSpec("..\\plugin"), path.resolve("C:\\work", "..\\plugin"));
+  assert.equal(
+    sandbox.normalizePluginInstallSpec(".\\plugin"),
+    path.resolve("C:\\work", ".\\plugin"),
+  );
+  assert.equal(
+    sandbox.normalizePluginInstallSpec("..\\plugin"),
+    path.resolve("C:\\work", "..\\plugin"),
+  );
   assert.equal(calls.length, 2);
   assert.equal(sandbox.normalizePluginInstallSpec("published-plugin"), "published-plugin");
   assert.equal(calls.length, 2);

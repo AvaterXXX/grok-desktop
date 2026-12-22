@@ -118,7 +118,10 @@ function cliUpdatePrompt(check, locale) {
   if (zh) {
     return {
       title: "Grok CLI",
-      message: cliZh(locale, "发现 Grok CLI 新版本 " + latest + "（当前 " + current + "）。是否现在更新？"),
+      message: cliZh(
+        locale,
+        "发现 Grok CLI 新版本 " + latest + "（当前 " + current + "）。是否现在更新？",
+      ),
       detail: cliZh(locale, "同意后会安装新版本，并自动重启应用。"),
       confirm: cliZh(locale, "更新"),
       cancel: cliZh(locale, "稍后"),

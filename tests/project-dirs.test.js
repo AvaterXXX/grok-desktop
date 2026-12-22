@@ -27,11 +27,7 @@ test("a session follows its project, then a matching directory", () => {
     { id: "p-aaaa", name: "甲", dirs: ["D:\\one"] },
     { id: "p-bbbb", name: "乙", dirs: ["D:\\two", "C:\\three"] },
   ];
-  const linked = projectForSession(
-    { id: "01ab", cwd: "D:\\one" },
-    projects,
-    { "01ab": "p-bbbb" },
-  );
+  const linked = projectForSession({ id: "01ab", cwd: "D:\\one" }, projects, { "01ab": "p-bbbb" });
   assert.equal(linked.name, "乙");
   const byDir = projectForSession({ id: "01ac", cwd: "C:\\three\\" }, projects, {});
   assert.equal(byDir.name, "乙");

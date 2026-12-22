@@ -64,7 +64,10 @@
     return result;
   }
 
-  function groupSessionsByProject(items, { projectName, projectKey, sessionOrder = [], projectOrder = [] }) {
+  function groupSessionsByProject(
+    items,
+    { projectName, projectKey, sessionOrder = [], projectOrder = [] },
+  ) {
     const byProject = new Map();
     const keyOf = typeof projectKey === "function" ? projectKey : projectName;
     for (const session of items || []) {
