@@ -3,8 +3,9 @@ use super::*;
 use crate::desktop::ModelChoice;
 use crate::live_usage::CONTEXT_CAP_256K;
 use gpui::{Animation, AnimationExt};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 enum Pick {
     Model(String),
     Effort(String),
@@ -38,18 +39,117 @@ pub(super) fn fast<'a>(models: &'a [ModelChoice], base: &str) -> Option<&'a Mode
     models.iter().find(|m| standard(models, &m.id).is_some_and(|normal| normal.id == base))
 }
 
-fn effort_gradient(id: &str) -> (u32, u32) {
-    match effort_key(id) {
-        "low" => (0x07544d, 0x087a69),
-        "medium" => (0x193f93, 0x295ec5),
-        "high" => (0x7e3813, 0xac5514),
-        "xhigh" => (0x351765, 0x7040b5),
-        _ => (0x354053, 0x555f76),
+fn effort_key(id: &str) -> &str {
+    match id { "extra_high" | "extra-high" | "extrahigh" => "xhigh", _ => id }
+}
+
+// Keep the four effort cues identifiable, but let the current workspace supply
+// the dominant tone. This also covers preset, wallpaper and custom accent changes.
+impl Paint {
+    fn effort_tint(self, id: &str, dark: bool) -> u32 {
+        let hue = match effort_key(id) {
+            "low" => self.ok,
+            "medium" => mix_color(self.link, if dark { 0x78b6ef } else { 0x215c9b }, 72),
+            "high" => self.warn,
+            "xhigh" => mix_color(self.link, if dark { 0xbe9fe2 } else { 0x73478f }, 70),
+            _ => return self.muted,
+        };
+        mix_color(hue, self.ink, 28)
+    }
+
+    fn fast_colors(self, dark: bool) -> (u32, u32, u32) {
+        let base = mix_color(self.card, self.ink, if dark { 10 } else { 7 });
+        let hover = mix_color(base, self.ink, 7);
+        let icon = readable_text_color(self.ink, [self.card, self.hover, base, hover], dark);
+        (base, hover, icon)
+    }
+
+    pub(super) fn context_colors(self, capped: bool, dark: bool) -> (u32, u32) {
+        let (text, glow) = if capped {
+            (if dark { 0x65e7ff } else { 0x0086ac }, 0x00cdff)
+        } else {
+            (mix_color(if dark { 0xffbf68 } else { 0xbd6700 }, self.warn, 12), 0xffad36)
+        };
+        (readable_text_color(text, [self.card], dark), glow)
     }
 }
 
-fn effort_key(id: &str) -> &str {
-    match id { "extra_high" | "extra-high" | "extrahigh" => "xhigh", _ => id }
+// Reuse the font atlas for a soft, two-pixel halo behind the actual glyphs.
+// The normal text stays sharp and the glow requires no animation frames.
+fn context_glow(label: SharedString, glow: u32, dark: bool) -> impl IntoElement {
+    canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let line = window.text_system().shape_line(label.clone(), size, &[style.to_run(label.len())], None);
+        let origin = point(bounds.center().x - line.width / 2., bounds.center().y + (line.ascent - line.descent) / 2.);
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                for (dx, dy, weight) in [
+                    (-1., 0., 18), (1., 0., 18), (0., -1., 18), (0., 1., 18),
+                    (-1., -1., 11), (-1., 1., 11), (1., -1., 11), (1., 1., 11),
+                    (-2., 0., 6), (2., 0., 6), (0., -2., 6), (0., 2., 6),
+                ] {
+                    let alpha = if dark { weight * 2 } else { weight };
+                    let at = origin + glyph.position + point(px(dx), px(dy));
+                    let _ = window.paint_glyph(at, run.font_id, glyph.id, size, rgba((glow << 8) | alpha).into());
+                }
+            }
+        }
+    }).absolute().inset_0()
+}
+
+// Positions are in option units, so zoom and the number of available levels
+// don't affect hit testing. A drag only previews a change until mouse-up.
+#[derive(Default)]
+pub(super) struct EffortSlider {
+    press: Option<gpui::Pixels>,
+    preview: Option<f32>,
+    slide: Option<(f32, usize, Instant)>,
+}
+
+impl EffortSlider {
+    fn position(&self, selected: Option<usize>) -> (Option<f32>, bool) {
+        if let Some(pos) = self.preview { return (Some(pos), false); }
+        if let Some((from, to, start)) = self.slide.filter(|(_, to, _)| Some(*to) == selected) {
+            let t = start.elapsed().as_secs_f32() / 0.16;
+            if t < 1. {
+                return (Some(to as f32 + (from - to as f32) * (1. - t).powi(3)), true);
+            }
+        }
+        (selected.map(|i| i as f32), false)
+    }
+
+    fn settle(&mut self, selected: Option<usize>, target: Option<usize>) {
+        let (from, _) = self.position(selected);
+        self.press = None;
+        self.preview = None;
+        self.slide = from.zip(target).filter(|(a, b)| (*a - *b as f32).abs() > 0.001)
+            .map(|(from, to)| (from, to, Instant::now()));
+    }
+}
+
+struct EffortBar {
+    track: u32,
+    hover: u32,
+    inactive: u32,
+    selected: u32,
+    border: u32,
+    label: u32,
+}
+
+impl EffortBar {
+    fn new(p: Paint, id: &str, dark: bool) -> Self {
+        let tint = p.effort_tint(id, dark);
+        let track = mix_color(p.card, p.pre, 76);
+        let hover = mix_color(track, p.hover, 70);
+        let selected = mix_color(p.active, tint, if dark { 10 } else { 6 });
+        Self {
+            track, hover, selected,
+            inactive: readable_text_color(p.muted, [track, hover], dark),
+            border: mix_color(selected, tint, if dark { 26 } else { 20 }),
+            label: readable_text_color(tint, [selected], dark),
+        }
+    }
 }
 
 fn compatible_effort(model: &ModelChoice, current: &str) -> String {
@@ -58,10 +158,22 @@ fn compatible_effort(model: &ModelChoice, current: &str) -> String {
         .map(|(id, _)| id.clone()).unwrap_or_default()
 }
 
+fn window_label(tokens: u64) -> String {
+    if tokens >= 1_000_000 && tokens % 1_000_000 == 0 { return format!("{}M", tokens / 1_000_000); }
+    if tokens >= 1000 { return format!("{}K", tokens / 1000); }
+    tokens.to_string()
+}
+
+fn model_limit(id: &str, model: Option<&ModelChoice>) -> Option<u64> {
+    model.and_then(|m| m.max_context)
+        .or_else(|| model.and_then(|m| m.context_size).or_else(|| crate::model_info::model_context_size(id, None))
+            .map(|size| size as u64))
+}
+
 impl Shell {
     fn model_choices(&self) -> Vec<ModelChoice> {
         let fallback = |id: &str| ModelChoice {
-            id: id.to_owned(), name: pretty_model(id), context_size: None,
+            id: id.to_owned(), name: pretty_model(id), context_size: None, max_context: None,
             efforts: ["low", "medium", "high", "xhigh"].into_iter()
                 .filter(|&effort| id != "grok-4.5" || effort != "xhigh")
                 .map(|id| (id.into(), pretty_effort(id))).collect(),
@@ -69,10 +181,11 @@ impl Shell {
         };
         let live = self.active_id.as_ref().and_then(|id| self.runs.get(id)).map(|run| &run.live_models);
         if let Some(models) = live.filter(|models| !models.is_empty()) {
-            return models.iter().map(|(id, name)| {
+            return models.iter().map(|(id, name, max_context)| {
                 let mut choice = self.models.iter().find(|choice| &choice.id == id).cloned()
                     .unwrap_or_else(|| fallback(id));
                 if !name.is_empty() && name != id { choice.name = name.clone(); }
+                choice.max_context = choice.max_context.or(*max_context);
                 choice
             }).collect();
         }
@@ -94,7 +207,7 @@ impl Shell {
 
     pub(super) fn model_enabled(&self) -> bool {
         self.active().is_some() && !self.environment.installing && !self.active_sending()
-            && !self.active_id.as_ref().and_then(|id| self.runs.get(id)).is_some_and(|run| run.opening_agent)
+            && !self.active_id.as_ref().and_then(|id| self.runs.get(id)).is_some_and(|run| run.opening_agent || run.context_ui.compacting())
     }
 
     pub(super) fn write_model(&mut self, model: &str, effort: &str, cx: &mut Context<Self>) {
@@ -140,14 +253,7 @@ impl Shell {
     pub(super) fn effort_color(&self, id: &str) -> u32 {
         let p = self.paint();
         let dark = self.is_dark();
-        let color = match (effort_key(id), dark) {
-            ("low", false) => 0x087364, ("low", true) => 0x5ee4bd,
-            ("medium", false) => 0x205cc1, ("medium", true) => 0x87baff,
-            ("high", false) => 0x98420b, ("high", true) => 0xffb268,
-            ("xhigh", false) => 0x6a36b2, ("xhigh", true) => 0xc69bff,
-            _ => p.muted,
-        };
-        readable_text_color(color, [p.bg, p.card, p.hover, p.side], dark)
+        readable_text_color(p.effort_tint(id, dark), [p.bg, p.card, p.hover, p.side], dark)
     }
 
     pub(super) fn effort_id<'a>(&'a self, session: &'a SessionRow) -> &'a str {
@@ -173,8 +279,7 @@ impl Shell {
     // Animate the switch once in the toolbar. The short moving streaks only loop in the open popover.
     pub(super) fn speed_icon(&self, active: bool, in_menu: bool) -> gpui::Div {
         let p = self.paint();
-        let color = if active { readable_text_color(if self.is_dark() { 0xffc453 } else { 0xb65405 },
-            [p.card, p.hover], self.is_dark()) } else { p.muted };
+        let color = if active { p.fast_colors(self.is_dark()).2 } else { p.muted };
         let icon = div().relative().flex_shrink_0().w(px(if in_menu { 24. } else { 18. })).h(px(20.))
             .flex().items_center().justify_center().overflow_hidden();
         if !active { return icon.child(self.picker_icon("picker-bolt", color)); }
@@ -194,6 +299,67 @@ impl Shell {
                 }))
     }
 
+    fn context_label(&self, label: String, capped: bool, selected: bool) -> gpui::Div {
+        let p = self.paint();
+        let dark = self.is_dark();
+        let (text, glow) = p.context_colors(capped, dark);
+        let label = SharedString::from(label);
+        div().relative().flex().items_center().justify_center().flex_shrink_0().whitespace_nowrap()
+            .min_w(px(32.)).h(px(18.)).text_size(px(11.5)).line_height(px(18.))
+            .text_color(rgb(if selected { text } else { mix_color(text, p.muted, 38) }))
+            .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD).child(context_glow(label.clone(), glow, dark)))
+            .child(label)
+    }
+
+    fn append_context_rate(&self, tip: &mut String, model: &str) {
+        let key = match crate::model_info::model_family_of(model).as_str() {
+            "grok-4.7" => "picker.buildLongRate",
+            "grok-4.7-fast" => "picker.buildLongRateFast",
+            _ => return,
+        };
+        tip.push('\n');
+        tip.push_str(&self.t(key));
+    }
+
+    fn context_choices(&self, session: &SessionRow, capacity: Option<u64>, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.paint();
+        let capped = self.picker_context_cap(session) == CONTEXT_CAP_256K;
+        let paired = capacity.is_some_and(|size| size > CONTEXT_CAP_256K);
+        let limit = capacity.map(window_label).unwrap_or_else(|| "—".into());
+        let runtime = self.runs.get(&session.id).map(|run| &run.context_usage)
+            .filter(|usage| usage.runtime_size && usage.model == session.model).and_then(|usage| usage.size);
+        let mut controls = div().flex().items_center().flex_shrink_0();
+        for short in [true, false] {
+            let active = short == capped;
+            if !paired && !active { continue; }
+            // A zero cap selects the larger window on models that offer both sizes.
+            let choose_short = if paired { short } else { !capped };
+            let pick = Pick::Context(if choose_short { CONTEXT_CAP_256K } else { 0 });
+            let id = pick.control_id();
+            let label = if short { self.t("chat.context256k") } else { limit.clone() };
+            let mut tip = format!("{} · {label}\n{}", self.t("chat.context"),
+                self.t(if choose_short { "picker.to256k" } else { "picker.toDefault" }).replace("{limit}", &limit));
+            if capacity == Some(500_000) { self.append_context_rate(&mut tip, &session.model); }
+            if let Some(size) = runtime {
+                tip.push_str(&format!("\n{}", self.t("picker.runtimeContext").replace("{size}", &window_label(size as u64))));
+            }
+            if paired && !short {
+                controls = controls.child(div().w(px(1.)).h(px(11.)).bg(rgb(p.line)));
+            }
+            let (accent, _) = p.context_colors(short, self.is_dark());
+            controls = controls.child(div().id(SharedString::from(id.clone())).debug_selector(|| id)
+                .tab_index(0).relative().flex().items_center().justify_center()
+                .w(px(40.)).h(px(27.)).rounded(px(7.)).cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover))).focus(|s| s.bg(rgb(p.hover)))
+                .child(self.context_label(label, short, active))
+                .when(paired && active, |s| s.child(div().debug_selector(|| "picker-context-selected".into())
+                    .absolute().bottom(px(1.)).left(px(11.)).w(px(18.)).h(px(2.)).rounded_full().bg(rgb(accent))))
+                .tooltip(move |_, cx| cx.new(|_| library_pages::PathTooltip(tip.clone())).into())
+                .on_click(cx.listener(move |shell, _, _, cx| shell.apply_pick(&pick, paired && active, cx))));
+        }
+        controls
+    }
+
     pub(super) fn model_picker(&self, width: f32, window: &gpui::Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = self.active()?;
         let p = self.paint();
@@ -207,11 +373,14 @@ impl Shell {
         let effort_id = if session.effort.is_empty() { selected.map_or("", |m| m.default_effort.as_str()) } else { &session.effort };
         let effort = self.picker_effort(effort_id, "");
         let color = self.effort_color(effort_id);
-        let capped = session.context_cap == CONTEXT_CAP_256K;
-        let context = self.t(if capped { "chat.context256k" } else { "chat.contextDefault" });
+        let capped = self.picker_context_cap(session) == CONTEXT_CAP_256K;
+        let capacity = model_limit(&session.model, selected);
+        let limit = capacity.map(window_label).unwrap_or_else(|| "—".into());
+        let context = if capped { self.t("chat.context256k") } else { self.t("picker.contextLimit").replace("{limit}", &limit) };
         let speed = if normal.is_some() { self.t("picker.fast") } else { String::new() };
-        let tip = [&model, &speed, &effort, &context].into_iter().filter(|s| !s.is_empty())
+        let mut tip = [&model, &speed, &effort, &context].into_iter().filter(|s| !s.is_empty())
             .map(String::as_str).collect::<Vec<_>>().join(" · ");
+        if !open && capacity == Some(500_000) { self.append_context_rate(&mut tip, &session.model); }
         let button = div().id("composer-model").debug_selector(|| "composer-model".into())
             .h(px(26.)).min_w_0().max_w(px((width - 103.).clamp(56., 269.)))
             .flex().items_center().gap(px(5.)).px(px(7.)).rounded_full().text_size(px(12.5))
@@ -230,10 +399,9 @@ impl Shell {
                 .font_weight(FontWeight::MEDIUM).text_color(rgb(p.text)).child(model.clone()))
             .when(!effort.is_empty() && width >= 290., |button| button.child(
                 div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::MEDIUM).text_color(rgb(color)).child(effort.clone())))
-            .when(capped && width >= 235., |button| button.child(
-                div().debug_selector(|| "composer-context-cap".into()).flex_shrink_0().whitespace_nowrap()
-                    .px(px(5.)).rounded(px(5.)).text_size(px(11.)).line_height(px(18.))
-                    .bg(rgb(p.active)).text_color(rgb(p.ink)).child(context.clone())))
+            .when((capped || capacity == Some(500_000)) && width >= 235., |button| button.child(
+                self.context_label(if capped { context } else { limit }, capped, true)
+                    .debug_selector(move || if capped { "composer-context-cap".into() } else { "composer-context-window".into() })))
             .child(self.picker_icon(if open { "picker-up" } else { "picker-down" }, p.muted));
         Some(div().relative().min_w_0().flex()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -247,7 +415,10 @@ impl Shell {
 
     fn apply_pick(&mut self, pick: &Pick, selected: bool, cx: &mut Context<Self>) {
         if !self.model_enabled() { return; }
-        if matches!(pick, Pick::Model(_)) { self.pop = Some(ComposerPop::Model); }
+        if matches!(pick, Pick::Model(_)) {
+            self.effort_slider = Default::default();
+            self.pop = Some(ComposerPop::Model);
+        }
         if !selected {
             match pick {
                 Pick::Model(id) => self.write_model(id, "", cx),
@@ -259,34 +430,85 @@ impl Shell {
     }
 
     fn effort_bar(&self, model: &ModelChoice, current: &str, cx: &mut Context<Self>) -> gpui::Div {
-        let (start, end) = effort_gradient(current);
+        let p = self.paint();
+        let radius = match self.chat_workspace_theme() {
+            WorkspaceTheme::Review | WorkspaceTheme::Cyberpunk => 6.,
+            WorkspaceTheme::Dispatch => 8.,
+            WorkspaceTheme::Classic => 10.,
+            WorkspaceTheme::Storyboard => 13.,
+        };
         let mut efforts = model.efforts.iter().collect::<Vec<_>>();
         efforts.sort_by_key(|(id, _)| effort_rank(effort_key(id)));
-        let options = efforts.into_iter().map(|(id, name)| {
+        let count = efforts.len() as f32;
+        let selected = efforts.iter().position(|(id, _)| effort_key(id) == effort_key(current));
+        let (position, animating) = self.effort_slider.position(selected);
+        let highlighted = self.effort_slider.preview.map(|v| v.round() as usize).or(selected);
+        let tint = highlighted.and_then(|i| efforts.get(i)).map_or(current, |(id, _)| id.as_str());
+        let colors = EffortBar::new(p, tint, self.is_dark());
+        let area = Rc::new(std::cell::Cell::new(None));
+        let measured = area.clone();
+        let track = div().relative().flex().flex_1().min_w_0().h(px(25.))
+            .child(canvas(move |bounds, _, _| measured.set(Some(bounds)), move |_, _, window, _| {
+                if animating { window.request_animation_frame(); }
+            }).absolute().inset_0())
+            .when_some(position, |s, pos| s.child(div().debug_selector(|| "picker-effort-thumb".into())
+                .absolute().top_0().bottom_0().left(relative(pos.clamp(0., count - 1.) / count)).w(relative(1. / count))
+                .rounded(px(radius)).bg(rgb(colors.selected)).border_1().border_color(rgb(colors.border))))
+            .on_mouse_down(MouseButton::Left, cx.listener(|shell, event: &MouseDownEvent, _, _| {
+                shell.effort_slider.press = Some(event.position.x);
+            }))
+            .on_mouse_move(cx.listener(move |shell, event: &MouseMoveEvent, _, cx| {
+                let slider = &mut shell.effort_slider;
+                let Some(start) = slider.press else { return };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    slider.settle(selected, selected);
+                } else {
+                    if slider.preview.is_none() && (event.position.x - start).abs() < px(2.) { return; }
+                    let Some(bounds) = area.get() else { return };
+                    let x = f32::from(event.position.x - bounds.left()) / f32::from(bounds.size.width).max(1.);
+                    slider.preview = Some((x * count - 0.5).clamp(0., count - 1.));
+                }
+                cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |shell, _, _, cx| {
+                if shell.effort_slider.press.is_some() {
+                    shell.effort_slider.settle(selected, selected);
+                    cx.notify();
+                }
+            }));
+        let options = efforts.into_iter().enumerate().map(|(index, (id, name))| {
             let label = self.picker_effort(id, name);
             let tip = format!("{} · {label}", self.t("picker.effort"));
             let pick = Pick::Effort(id.clone());
             let id = pick.control_id();
-            let selected = matches!(&pick, Pick::Effort(v) if effort_key(v) == effort_key(current));
+            let active = highlighted == Some(index);
+            let choose = move |shell: &mut Shell, cx: &mut Context<Shell>| {
+                shell.effort_slider.settle(selected, Some(index));
+                shell.apply_pick(&pick, selected == Some(index), cx);
+            };
+            let release = choose.clone();
             div().id(SharedString::from(id.clone())).debug_selector(|| id).tab_index(0)
-                .flex().flex_1().min_w_0().items_center().justify_center().h(px(25.)).rounded_full()
-                .text_size(px(11.5)).line_height(px(15.)).text_color(rgb(0xffffff))
+                .flex().flex_1().min_w_0().items_center().justify_center().h(px(25.)).rounded(px(radius))
+                .text_size(px(11.5)).line_height(px(15.)).text_color(rgb(colors.inactive))
                 .border_1().border_color(rgba(0)).cursor_pointer()
-                .when(selected, |s| s.bg(rgb(0xffffff)).text_color(rgb(start)).font_weight(FontWeight::SEMIBOLD)
-                    .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.16), offset: point(px(0.), px(1.)),
-                        blur_radius: px(4.), spread_radius: px(0.) }]))
-                .when(!selected, |s| s.hover(|s| s.bg(rgba(0xffffff1c))))
-                .focus(|s| s.border_color(rgb(if selected { end } else { 0xffffff })))
+                .when(active, |s| s.text_color(rgb(colors.label)).font_weight(FontWeight::SEMIBOLD))
+                .when(!active && !animating && self.effort_slider.preview.is_none(),
+                    |s| s.hover(|s| s.bg(rgb(colors.hover)).text_color(rgb(p.text))))
+                .focus(|s| s.border_color(rgb(mix_color(colors.border, colors.label, 28))))
                 .tooltip(move |_, cx| cx.new(|_| library_pages::PathTooltip(tip.clone())).into())
                 .child(div().min_w_0().truncate().child(label))
-                .on_click(cx.listener(move |shell, _, _, cx| shell.apply_pick(&pick, selected, cx)))
+                // Keep the keyboard focus ring off the drag's starting position.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_mouse_up(MouseButton::Left, cx.listener(move |shell, _, _, cx| {
+                    if shell.effort_slider.press.is_some() { release(shell, cx); }
+                }))
+                .on_click(cx.listener(move |shell, event, _, cx| {
+                    if matches!(event, gpui::ClickEvent::Keyboard(_)) { choose(shell, cx); }
+                }))
         });
-        div().debug_selector(|| "picker-efforts".into()).relative().h(px(29.)).flex().items_center()
-            .rounded_full().p(px(2.)).flex_shrink_0().overflow_hidden()
-            .bg(gpui::linear_gradient(90., gpui::linear_color_stop(rgb(start), 0.), gpui::linear_color_stop(rgb(end), 1.)))
-            .children([(0.073, 6.), (0.192, 21.), (0.281, 9.), (0.44, 4.), (0.50, 19.), (0.68, 6.), (0.79, 22.), (0.92, 4.)]
-                .map(|(x, y)| div().absolute().left(relative(x)).top(px(y)).size(px(1.5)).rounded_full().bg(rgba(0xffffff59))))
-            .children(options)
+        div().debug_selector(|| "picker-efforts".into()).h(px(29.)).flex().items_center()
+            .rounded(px(radius + 2.)).p(px(2.)).flex_shrink_0().overflow_hidden().bg(rgb(colors.track))
+            .child(track.children(options))
     }
 
     fn model_menu(&self, session: &SessionRow, models: &[ModelChoice], window: &gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -304,50 +526,43 @@ impl Shell {
         let effort = if session.effort.is_empty() { current.map_or("", |m| m.default_effort.as_str()) } else { &session.effort };
         let effort_label = self.picker_effort(effort, "");
         let fast_on = normal.is_some();
+        let (fast_bg, fast_hover, _) = p.fast_colors(self.is_dark());
         let speed_tip = self.t(if target.is_none() { "picker.fastUnavailable" }
             else if fast_on { "picker.fastOff" } else { "picker.fastOn" });
         let bolt = div().id("picker-fast").debug_selector(|| "picker-fast".into()).flex()
-            .items_center().justify_center().size(px(32.)).rounded_full()
-            .when(fast_on, |s| s.bg(rgb(mix_color(p.card, 0xf5a623, if self.is_dark() { 19 } else { 14 }))))
+            .items_center().justify_center().size(px(26.)).rounded_full()
+            .when(fast_on, |s| s.bg(rgb(fast_bg)))
             .when(target.is_none(), |s| s.opacity(0.36))
             .tooltip(move |_, cx| cx.new(|_| library_pages::PathTooltip(speed_tip.clone())).into())
             .when_some(target, |s, target| {
                 let pick = Pick::Model(target.id.clone());
-                s.tab_index(0).cursor_pointer().hover(|s| s.bg(rgb(mix_color(p.card, 0xf5a623, 24))))
+                s.tab_index(0).cursor_pointer().hover(|s| s.bg(rgb(if fast_on { fast_hover } else { p.hover })))
                     .on_click(cx.listener(move |shell, _, _, cx| shell.apply_pick(&pick, false, cx)))
             })
             .child(self.speed_icon(fast_on, true));
-        let tip = self.t("chat.model");
+        let tip = format!("{} · {label} {effort_label}", self.t("chat.model"));
         let center = div().id("picker-models").debug_selector(|| "picker-models".into()).tab_index(0)
-            .flex().flex_col().flex_1().min_w_0().h(px(39.)).rounded(px(9.)).items_center().justify_center()
+            .flex().flex_1().min_w_0().h(px(27.)).rounded(px(8.)).items_center().justify_center()
+            .gap(px(4.)).line_height(px(16.))
             .cursor_pointer().hover(|s| s.bg(rgb(p.hover))).when(expanded, |s| s.bg(rgb(p.hover)))
-            .when(!effort_label.is_empty(), |s| s.child(div().text_color(rgb(self.effort_color(effort)))
-                .text_size(px(13.)).line_height(px(17.)).font_weight(FontWeight::SEMIBOLD).child(effort_label)))
-            .child(div().flex().items_center().justify_center().max_w_full().gap(px(3.)).text_size(px(11.5)).line_height(px(15.))
-                .text_color(rgb(p.muted)).child(div().min_w_0().truncate().child(label))
-                .child(self.picker_icon(if expanded { "picker-up" } else { "picker-down" }, p.muted)))
+            .child(div().debug_selector(|| "picker-model-name".into()).min_w_0().truncate()
+                .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(label))
+            .when(!effort_label.is_empty() && width >= 222., |s| s.child(
+                div().debug_selector(|| "picker-model-effort".into()).whitespace_nowrap().flex_shrink_0()
+                    .max_w(px(57.)).truncate().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(self.effort_color(effort))).child(effort_label)))
+            .child(self.picker_icon(if expanded { "picker-up" } else { "picker-down" }, p.muted))
             .tooltip(move |_, cx| cx.new(|_| library_pages::PathTooltip(tip.clone())).into())
             .on_click(cx.listener(move |shell, _, _, cx| {
                 shell.pop = Some(if expanded { ComposerPop::Model } else { ComposerPop::Models });
                 cx.notify();
             }));
-        let capped = session.context_cap == CONTEXT_CAP_256K;
-        let cap = Pick::Context(if capped { 0 } else { CONTEXT_CAP_256K });
-        let cap_id = cap.control_id();
-        let cap_tip = self.t(if capped { "picker.toDefault" } else { "picker.to256k" });
-        let context = div().id(SharedString::from(cap_id.clone())).debug_selector(|| cap_id).tab_index(0)
-            .flex().flex_col().h(px(38.)).items_center().justify_center().w(px(53.)).rounded(px(8.))
-            .hover(|s| s.bg(rgb(p.hover))).cursor_pointer().text_color(rgb(p.muted)).line_height(px(15.))
-            .child(div().text_size(px(10.5)).child(self.t("chat.context")))
-            .child(div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(if capped { p.ink } else { p.text }))
-                .child(self.t(if capped { "chat.context256k" } else { "chat.contextDefault" })))
-            .tooltip(move |_, cx| cx.new(|_| library_pages::PathTooltip(cap_tip.clone())).into())
-            .on_click(cx.listener(move |shell, _, _, cx| shell.apply_pick(&cap, false, cx)));
+        let context = self.context_choices(session, model_limit(&session.model, current), cx);
         let choices = div().flex().items_center().gap(px(3.)).flex_shrink_0()
-            .child(div().w(px(53.)).flex_shrink_0().flex().items_center().justify_center().child(bolt))
+            .child(div().w(px(28.)).flex_shrink_0().flex().items_center().justify_center().child(bolt))
             .child(center).child(context);
         let mut menu = self.pop_card(px(width)).id("model-menu").debug_selector(|| "model-menu".into())
-            .occlude().rounded(px(15.)).px(px(10.)).pt(px(6.)).pb(px(10.)).gap(px(7.)).text_color(rgb(p.text))
+            .occlude().rounded(px(14.)).px(px(8.)).pt(px(5.)).pb(px(7.)).gap(px(4.)).text_color(rgb(p.text))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if expanded {
             let mut list = div().id("picker-model-list").max_h(px((f32::from(viewport.height) - 196.).clamp(34., 174.)))
@@ -384,6 +599,46 @@ impl Shell {
 mod tests {
     use super::*;
 
+    #[test]
+    fn picker_follows_presets_and_custom_accents() {
+        let check = |p: Paint, dark| {
+            let readable = |fg, bg| assert!(contrast_ratio(luminance(fg), luminance(bg)) >= 4.5,
+                "{fg:06x} on {bg:06x}");
+            let (base, hover, bolt) = p.fast_colors(dark);
+            for surface in [base, hover, p.card, p.hover] { readable(bolt, surface); }
+            let (cap_text, cap_glow) = p.context_colors(true, dark);
+            let (full_text, full_glow) = p.context_colors(false, dark);
+            for color in [cap_text, cap_glow] {
+                let [_, red, green, blue] = color.to_be_bytes();
+                assert!(blue > green && green > red.saturating_add(20), "256K lost its sky blue tint: {color:06x}");
+            }
+            assert_ne!(cap_glow, full_glow);
+            readable(cap_text, p.card);
+            readable(full_text, p.card);
+            let colors = ["low", "medium", "high", "xhigh"].map(|id| {
+                let bar = EffortBar::new(p, id, dark);
+                readable(bar.inactive, bar.track);
+                readable(bar.inactive, bar.hover);
+                readable(bar.label, bar.selected);
+                assert!(contrast_ratio(luminance(bar.track), luminance(bar.selected)) < 2.5);
+                bar.label
+            });
+            assert_eq!(colors.into_iter().collect::<HashSet<_>>().len(), 4);
+            (bolt, colors, EffortBar::new(p, "xhigh", dark).selected)
+        };
+        for mode in ["light", "dark"] {
+            let styles = desktop::PALETTE_OPTIONS.map(|id| check(paint_palette(mode, id), mode == "dark"));
+            assert_eq!(styles.into_iter().collect::<HashSet<_>>().len(), styles.len());
+        }
+        for theme in WorkspaceTheme::ALL.into_iter().skip(1) {
+            let dark = matches!(theme, WorkspaceTheme::Dispatch | WorkspaceTheme::Cyberpunk);
+            let theme_style = |preset, colors| check(workspace_style::palette(theme, preset, colors).unwrap(), dark);
+            for id in desktop::PALETTE_OPTIONS { theme_style(Some(id), Default::default()); }
+            let custom = desktop::WorkspaceColors { accent: Some(0x387ac1), ..Default::default() };
+            assert_ne!(theme_style(None, Default::default()), theme_style(None, custom));
+        }
+    }
+
     #[gpui::test]
     fn composer_picker_keeps_choices_in_view_and_changes_defaults_only_for_models(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("grok-picker-{}-{}", std::process::id(),
@@ -393,11 +648,11 @@ mod tests {
         let config = dir.join("config.toml");
         let original = "[models]\ndefault = 'grok-4.6'\n";
         std::fs::write(&config, original).unwrap();
-        std::fs::write(&summary, r#"{"current_model_id":"grok-4.7-build-fast","reasoning_effort":"xhigh","keep":true}"#).unwrap();
+        std::fs::write(&summary, r#"{"current_model_id":"grok-4.7-build-fast","reasoning_effort":"xhigh","context_cap":256000,"keep":true}"#).unwrap();
         let model = ModelChoice { id: "grok-4.7-build-fast".into(), name: "Grok 4.7 Fast".into(),
             efforts: ["xhigh", "high", "medium", "low"].into_iter().map(|id| (id.into(), pretty_effort(id))).collect(),
-            default_effort: "high".into(), context_size: Some(256000.) };
-        let other = ModelChoice { id: "grok-4.5".into(), name: "Grok 4.5".into(), context_size: None,
+            default_effort: "high".into(), context_size: Some(256000.), max_context: Some(500000) };
+        let other = ModelChoice { id: "grok-4.5".into(), name: "Grok 4.5".into(), context_size: None, max_context: None,
             efforts: model.efforts[1..].to_vec(), default_effort: "high".into() };
         assert_eq!(compatible_effort(&model, "extra-high"), "xhigh");
         assert_eq!(compatible_effort(&other, "xhigh"), "high");
@@ -425,11 +680,24 @@ mod tests {
             shell.append_stream(Role::Assistant, "Answer".into());
             shell
         });
-        let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+        let center = |cx: &mut gpui::VisualTestContext, id: &'static str| {
             let target = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).center();
             let zoom = cx.update(|window, _| window.content_zoom());
-            cx.simulate_click(point(target.x * zoom, target.y * zoom), Default::default());
+            point(target.x * zoom, target.y * zoom)
+        };
+        let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+            let target = center(cx, id);
+            cx.simulate_click(target, Default::default());
             cx.update(|window, app| window.draw(app).clear());
+        };
+        let check_capacity = |cx: &mut gpui::VisualTestContext, capped: bool| {
+            let short = cx.debug_bounds("picker-context-256000").unwrap();
+            let full = cx.debug_bounds("picker-context-0").unwrap();
+            let mark = cx.debug_bounds("picker-context-selected").unwrap();
+            assert!(cx.debug_bounds("picker-models").unwrap().right() <= short.left() && short.right() <= full.left());
+            assert!((short.center().y - full.center().y).abs() <= px(1.));
+            let selected = if capped { short } else { full };
+            assert!((mark.center().x - selected.center().x).abs() <= px(1.));
         };
         for theme in WorkspaceTheme::ALL {
             let narrow = theme == WorkspaceTheme::Cyberpunk;
@@ -455,9 +723,14 @@ mod tests {
             let menu = cx.debug_bounds("model-menu").unwrap_or_else(|| panic!("{theme:?}: menu did not open at {trigger:?}"));
             assert!(menu.left() >= px(0.) && menu.right() <= viewport.width && menu.top() >= px(0.)
                 && menu.bottom() <= trigger.top(), "{theme:?}: {menu:?} with trigger {trigger:?}");
-            assert!(menu.size.width <= px(254.) && menu.size.height <= px(96.), "{menu:?}");
+            assert!(menu.size.width <= px(254.) && menu.size.height <= px(76.), "{menu:?}");
+            let name = cx.debug_bounds("picker-model-name").unwrap();
+            let level = cx.debug_bounds("picker-model-effort").unwrap();
+            assert!(name.right() <= level.left() && (name.center().y - level.center().y).abs() <= px(1.),
+                "{theme:?}: {name:?} {level:?}");
             assert!(cx.debug_bounds("picker-model-grok-4.5").is_none());
-            for id in ["picker-fast", "picker-models", "picker-effort-xhigh", "picker-context-0"] {
+            check_capacity(cx, true);
+            for id in ["picker-fast", "picker-models", "picker-effort-xhigh", "picker-context-256000", "picker-context-0"] {
                 let item = cx.debug_bounds(id).unwrap();
                 assert!(item.size.height >= px(24.5) && item.left() >= menu.left() && item.right() <= menu.right()
                     && item.bottom() <= menu.bottom(), "{theme:?} {id}: {item:?} in {menu:?}");
@@ -469,6 +742,12 @@ mod tests {
                 for color in colors {
                     assert!(contrast_ratio(luminance(color), luminance(shell.paint().card)) >= 4.5);
                 }
+                let bolt = shell.paint().fast_colors(shell.is_dark()).2;
+                let icons = shell.message_icons.borrow();
+                let image = icons[&("picker-fast", bolt)].to_image_data(app.svg_renderer()).unwrap();
+                let [_, red, green, blue] = bolt.to_be_bytes();
+                assert!(image.as_bytes(0).unwrap().chunks_exact(4).any(|pixel| pixel == [blue, green, red, 255]),
+                    "{theme:?} lightning must match the palette after SVG conversion");
             });
             click(cx, "picker-models");
             assert!(cx.debug_bounds("picker-model-grok-4.7-build-fast").is_none());
@@ -479,14 +758,57 @@ mod tests {
             assert!(cx.debug_bounds("model-menu").is_none());
         }
         click(cx, "composer-model");
+        cx.update(|_, app| shell.update(app, |shell, _| {
+            let run = shell.runs.entry("picker".into()).or_insert_with(SessionRun::new);
+            run.context_usage = crate::live_usage::ContextUsage {
+                model: "grok-4.7-build-fast".into(), used: 82133., size: Some(256000.), runtime_size: true, estimated: false,
+            };
+        }));
         click(cx, "picker-context-0");
+        check_capacity(cx, false);
+        assert!(!std::fs::read_to_string(&summary).unwrap().contains("context_cap"));
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&summary).unwrap()).unwrap()["context_window"], 500000);
         assert!(cx.debug_bounds("composer-context-cap").is_none());
-        cx.update(|_, app| assert_eq!(shell.read(app).current_context().size, Some(256000.)));
+        assert!(cx.debug_bounds("composer-context-window").is_some());
+        cx.update(|_, app| {
+            let shell = shell.read(app);
+            let id = &shell.active().unwrap().model;
+            assert_eq!(model_limit(id, shell.models.iter().find(|m| &m.id == id)).map(window_label).as_deref(), Some("500K"));
+            assert_eq!(shell.current_context().size, Some(500000.));
+            assert_eq!(shell.current_context().used, 82133.);
+        });
+        let start = center(cx, "picker-effort-xhigh");
+        let end = center(cx, "picker-effort-low");
+        let outside = center(cx, "picker-models");
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+        cx.update(|window, app| {
+            window.draw(app).clear();
+            let shell = shell.read(app);
+            assert!(shell.effort_slider.press.is_none() && shell.effort_slider.preview.is_none());
+            assert_eq!(shell.active().unwrap().effort, "xhigh");
+        });
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        cx.update(|window, app| window.draw(app).clear());
+        let thumb = cx.debug_bounds("picker-effort-thumb").unwrap();
+        let low = cx.debug_bounds("picker-effort-low").unwrap();
+        assert!((thumb.center().x - low.center().x).abs() <= px(1.), "{thumb:?} vs {low:?}");
+        cx.update(|_, app| assert_eq!(shell.read(app).active().unwrap().effort, "xhigh"));
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        cx.update(|window, app| {
+            window.draw(app).clear();
+            assert_eq!(shell.read(app).active().unwrap().effort, "low");
+        });
         click(cx, "picker-effort-medium");
         click(cx, "picker-context-256000");
+        check_capacity(cx, true);
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&summary).unwrap()).unwrap();
         assert_eq!(saved["reasoning_effort"], "medium");
         assert_eq!(saved["context_cap"], 256000);
+        assert_eq!(saved["context_window"], 256000);
+        cx.update(|_, app| assert_eq!(shell.read(app).current_context().size, Some(256000.)));
         assert_eq!(saved["keep"], true);
         assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
         cx.update(|_, app| shell.update(app, |shell, _| {
@@ -499,6 +821,38 @@ mod tests {
             shell.runs.get_mut("picker").unwrap().context_usage.estimated = false;
             assert!(shell.defer_for_auto_compact("picker", &turn));
         }));
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.apply_session_live("picker", LiveEvent::Compacting(acp::Compaction::Started {
+                    used: Some(230400), window: Some(256000),
+                }), cx);
+                assert!(shell.runs["picker"].context_ui.compacting());
+                let run = shell.runs.get_mut("picker").unwrap();
+                run.queue.push_back(QueuedTurn { id: 2, text: "after compact".into(), images: vec![], files: vec![] });
+                assert!(run.take_next_queued().is_none());
+                assert_eq!(run.queue.pop_front().unwrap().text, "after compact");
+            });
+            window.draw(app).clear();
+        });
+        assert!(cx.debug_bounds("context-feedback").is_some());
+        assert!(cx.debug_bounds("model-menu").is_none(), "do not allow a second switch during compaction");
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.apply_session_live("picker", LiveEvent::Compacting(acp::Compaction::Completed {
+                    before: Some(230400), after: Some(82133),
+                }), cx);
+                assert!(!shell.runs["picker"].context_ui.compacting());
+                assert_eq!(shell.current_context().used, 82133.);
+                let run = shell.runs.get_mut("picker").unwrap();
+                run.context_ui.command = true;
+                run.prompt_in_flight = true;
+                run.apply_activity(LiveEvent::TurnFinished);
+                assert!(!run.completed && !run.sending(), "compacting must not announce a completed reply");
+            });
+            window.draw(app).clear();
+        });
+        assert!(cx.debug_bounds("context-feedback").is_some());
+        click(cx, "composer-model");
         click(cx, "picker-fast");
         assert!(cx.debug_bounds("composer-fast").is_none());
         cx.update(|_, app| assert_eq!(shell.read(app).active().unwrap().model, "grok-4.7"));

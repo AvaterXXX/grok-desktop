@@ -52,6 +52,8 @@ mod environment_page;
 mod runtime_state;
 #[path = "chat_commands.rs"]
 mod chat_commands;
+#[path = "context_status.rs"]
+mod context_status;
 #[path = "model_picker.rs"]
 mod model_picker;
 #[path = "file_sheet.rs"]
@@ -198,6 +200,7 @@ struct SessionRun {
     work: Option<work::WorkState>,
     turn_usage: crate::live_usage::TurnUsage,
     context_usage: crate::live_usage::ContextUsage,
+    context_ui: context_status::ContextUi,
     auto_compact_latched: bool,
     config_generation: u64,
     plan_mode: bool,
@@ -205,7 +208,7 @@ struct SessionRun {
     goal_control_reply: Option<String>,
     loop_label: Option<String>,
     commands: Vec<SlashHit>,
-    live_models: Vec<(String, String)>,
+    live_models: Vec<(String, String, Option<u64>)>,
     codebase: Option<work::CodebaseChange>,
 }
 
@@ -289,7 +292,8 @@ impl SessionRun {
             uncertain_steer: Default::default(),
             rejected_403: Default::default(),
             work: None,
-            turn_usage: Default::default(), context_usage: Default::default(), auto_compact_latched: false, config_generation: 0,
+            turn_usage: Default::default(), context_usage: Default::default(), context_ui: Default::default(),
+            auto_compact_latched: false, config_generation: 0,
             plan_mode: false, goal_resume_checked: false, goal_control_reply: None, loop_label: None,
             commands: Vec::new(), live_models: Vec::new(), codebase: None,
         }
@@ -307,6 +311,8 @@ impl SessionRun {
     }
 
     fn cancel_runtime(&mut self) {
+        self.cancel_context_activity();
+        self.config_generation = self.config_generation.wrapping_add(1);
         self.pending_finish = None;
         self.opening_agent = false;
         self.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -341,7 +347,7 @@ impl SessionRun {
         self.prompt_in_flight || self.background_busy || self.call_waiting
     }
 
-    fn drain_live_events(&mut self, now: std::time::Instant, mut emit: impl FnMut(LiveEvent)) {
+    fn drain_live_events(&mut self, now: std::time::Instant, mut emit: impl FnMut(LiveEvent)) -> bool {
         const MAX_BATCH: usize = 128;
         let mut count = 0;
         for event in self.events.try_iter().take(MAX_BATCH) {
@@ -380,6 +386,7 @@ impl SessionRun {
         if count < MAX_BATCH && self.pending_finish.is_some_and(|(until, _)| now >= until) {
             if let Some((_, held)) = self.pending_finish.take() { emit(held.event()); }
         }
+        count == MAX_BATCH
     }
 
     fn mark_history_touched(&mut self) {
@@ -407,8 +414,8 @@ impl SessionRun {
             LiveEvent::Tool { id, status, .. } if !status.is_empty() && self.progress != Some(RunProgress::Compacting) => {
                 self.set_progress(Some(RunProgress::Tool(id.clone())));
             }
-            LiveEvent::Compacting(true) => self.set_progress(Some(RunProgress::Compacting)),
-            LiveEvent::Compacting(false) if self.progress == Some(RunProgress::Compacting) => {
+            LiveEvent::Compacting(acp::Compaction::Started { .. }) => self.set_progress(Some(RunProgress::Compacting)),
+            LiveEvent::Compacting(_) if self.progress == Some(RunProgress::Compacting) => {
                 self.set_progress(Some(RunProgress::Thinking));
             }
             _ => {}
@@ -417,6 +424,8 @@ impl SessionRun {
 
     fn apply_activity(&mut self, event: LiveEvent) -> Option<&'static str> {
         let was_sending = self.sending();
+        let compact = self.context_ui.command && matches!(event, LiveEvent::TurnFinished | LiveEvent::TurnStopped | LiveEvent::Failed(_));
+        if compact { self.context_ui.command = false; }
         let tool_status = match event {
             LiveEvent::TurnFinished => {
                 self.pending_turn = None;
@@ -473,7 +482,7 @@ impl SessionRun {
         self.pending_file_summary_from = None;
         self.set_progress(None);
         self.permissions.clear();
-        if was_sending { self.completed = tool_status == "completed"; }
+        if was_sending { self.completed = !compact && tool_status == "completed"; }
         Some(tool_status)
     }
 
@@ -506,7 +515,7 @@ impl SessionRun {
             }
             LiveEvent::Note(text) => self.status = text.into(),
             LiveEvent::Usage(_) | LiveEvent::Commands(_) | LiveEvent::Models { .. } | LiveEvent::SessionConnected(_)
-            | LiveEvent::Codebase(_) | LiveEvent::Compacting(_) | LiveEvent::PromptDispatch => {},
+            | LiveEvent::Codebase(_) | LiveEvent::Compacting(_) | LiveEvent::ContextWindow { .. } | LiveEvent::PromptDispatch => {},
             LiveEvent::SessionMade { .. } | LiveEvent::DirPicked(_) | LiveEvent::FilesPicked { .. }
             | LiveEvent::InterjectResult { .. } | LiveEvent::Plan(_) | LiveEvent::Goal(_)
             | LiveEvent::Subagent(_) | LiveEvent::ChildStream { .. } => {}
@@ -527,7 +536,7 @@ impl SessionRun {
     }
 
     fn take_next_queued(&mut self) -> Option<QueuedTurn> {
-        if self.opening_history.is_some() || self.opening_agent || self.sending() || self.call_reserved || self.queue_paused || self.steer_pending.is_some()
+        if self.opening_history.is_some() || self.opening_agent || self.context_ui.busy() || self.sending() || self.call_reserved || self.queue_paused || self.steer_pending.is_some()
             || self.queue.front().is_some_and(|item| self.uncertain_steer.contains(&item.id)) { None }
         else { self.queue.pop_front() }
     }
@@ -821,6 +830,7 @@ pub struct Shell {
     message_icons: RefCell<HashMap<(&'static str, u32), std::sync::Arc<gpui::Image>>>,
     slash_index: usize,
     pop: Option<ComposerPop>,
+    effort_slider: model_picker::EffortSlider,
     keep_pop: bool,
     models: Vec<desktop::ModelChoice>,
     models_generation: u64,
@@ -883,6 +893,7 @@ pub struct Shell {
     cli: CliHealth,
     cli_loading: bool,
     environment: environment_page::Environment,
+    runtime_path: PathBuf,
     runtime_saved: String,
     runtime_loaded: bool,
     runtime_save_at: std::time::Instant,
@@ -926,7 +937,7 @@ pub struct Shell {
     startup_events: std::sync::mpsc::Receiver<StartupEvent>,
     runs: HashMap<String, SessionRun>,
     creating_session: bool,
-    pump: bool,
+    pump: Option<smol::channel::Sender<()>>,
     pending_delete: Option<String>,
     dir_target: Option<DirTarget>,
     pending_images: Vec<PathBuf>,
@@ -1111,6 +1122,7 @@ impl Shell {
             message_icons: RefCell::new(HashMap::new()),
             slash_index: 0,
             pop: None,
+            effort_slider: Default::default(),
             keep_pop: false,
             models,
             models_generation: 0, models_loading: false, choice_open: None, choice_scroll: ScrollHandle::new(),
@@ -1144,7 +1156,8 @@ impl Shell {
             status: Notice::Key("run.loading"),
             cli: CliHealth::default(),
             cli_loading: true,
-            environment: Default::default(), runtime_saved: String::new(), runtime_loaded: false, runtime_save_at: std::time::Instant::now(), runtime_save_error: None,
+            environment: Default::default(), runtime_path: crate::paths::app_config_dir().join("native-runtime.json"),
+            runtime_saved: String::new(), runtime_loaded: false, runtime_save_at: std::time::Instant::now(), runtime_save_error: None,
             run_clock_origin: std::time::Instant::now(), chat_width: 880.,
             workspace_view: Default::default(),
             sessions_loading: true, reload_generation: 0, history_generation: 0,
@@ -1175,7 +1188,7 @@ impl Shell {
             startup_events,
             runs: HashMap::new(),
             creating_session: false,
-            pump: false,
+            pump: None,
             pending_delete: None,
             dir_target: None,
             pending_images: Vec::new(),
@@ -1504,7 +1517,7 @@ impl Shell {
                 if let Some(run) = self.runs.get_mut(&id) { run.queue_paused = paused; }
             }
         }
-        if !self.active_sending() && (self.history_opening() || self.runs.get(&id).is_some_and(|run| run.opening_agent)) {
+        if !self.active_sending() && (self.history_opening() || self.runs.get(&id).is_some_and(|run| run.opening_agent || run.context_ui.busy())) {
             self.runs.entry(id).or_insert_with(SessionRun::new).queue.push_back(item);
             self.put_composer(String::new(), cx);
             self.status = Notice::Key("run.loadingQueued");
@@ -1514,7 +1527,7 @@ impl Shell {
         if self.active_sending() {
             let run = self.runs.entry(id.clone()).or_insert_with(SessionRun::new);
             // Mode commands must reach the CLI as commands and update the work panels.
-            let can_steer = item.control_command().is_none() && !run.call_waiting && run.pending_finish.is_none()
+            let can_steer = item.control_command().is_none() && !run.call_waiting && !run.context_ui.busy() && run.pending_finish.is_none()
                 && item.images.is_empty() && item.files.is_empty() && !item.text.is_empty()
                 && run.queue.is_empty() && run.steer_pending.is_none();
             let agent = if can_steer { run.agent.clone() } else { None };
@@ -1563,7 +1576,7 @@ impl Shell {
         self.sync_auto_compact_latch(id);
         let cap = self.sessions.iter().find(|session| session.id == id).map(|session| session.context_cap).unwrap_or(0);
         let decision = self.runs.get(id).map(|run| {
-            let busy = run.context_usage.estimated || run.sending() || run.opening_agent || run.opening_history.is_some() || run.queue_paused
+            let busy = run.context_ui.busy() || run.context_usage.estimated || run.sending() || run.opening_agent || run.opening_history.is_some() || run.queue_paused
                 || run.steer_pending.is_some() || !run.queue.is_empty() || run.call_reserved;
             crate::live_usage::should_auto_compact(cap, run.context_usage.used, run.auto_compact_latched, busy)
         });
@@ -1571,8 +1584,11 @@ impl Shell {
         if let Some(run) = self.runs.get_mut(id) { run.auto_compact_latched = true; }
         let compact = QueuedTurn { id: self.next_queue_id, text: "/compact".into(), images: Vec::new(), files: Vec::new() };
         self.next_queue_id = self.next_queue_id.wrapping_add(1);
-        if let Err(error) = self.start_turn(id, compact, true, cx) {
-            if let Some(run) = self.runs.get_mut(id) { run.auto_compact_latched = false; }
+        if let Err(error) = self.start_turn(id, compact, false, cx) {
+            if let Some(run) = self.runs.get_mut(id) {
+                run.auto_compact_latched = false;
+                run.context_ui.show(Notice::Fields("context.failureReason", vec![("error", error.clone())]), true);
+            }
             self.status = error.into();
         }
     }
@@ -1585,7 +1601,7 @@ impl Shell {
         }
         let cap = self.sessions.iter().find(|session| session.id == id).map(|session| session.context_cap).unwrap_or(0);
         let Some(run) = self.runs.get_mut(id) else { return false; };
-        if run.context_usage.estimated { return false; }
+        if run.context_usage.estimated || run.context_ui.busy() { return false; }
         let used = run.context_usage.used;
         run.auto_compact_latched = crate::live_usage::auto_compact_latched(cap, used, run.auto_compact_latched);
         crate::live_usage::should_auto_compact(cap, used, run.auto_compact_latched, false)
@@ -1599,11 +1615,12 @@ impl Shell {
         run.queue.push_front(item);
         let compact = QueuedTurn { id: self.next_queue_id, text: "/compact".into(), images: Vec::new(), files: Vec::new() };
         self.next_queue_id = self.next_queue_id.wrapping_add(1);
-        match self.start_turn(id, compact, true, cx) {
+        match self.start_turn(id, compact, false, cx) {
             Ok(()) => Ok(()),
             Err(error) => {
                 if let Some(run) = self.runs.get_mut(id) {
                     run.auto_compact_latched = false;
+                    run.context_ui.show(Notice::Fields("context.failureReason", vec![("error", error.clone())]), true);
                     if run.queue.front().is_some_and(|queued| queued.id == queued_id) { run.queue.pop_front(); }
                 }
                 Err(error)
@@ -1649,7 +1666,7 @@ impl Shell {
             row.set_title(title.clone());
             Some((session.dir.clone(), title, self.startup_tx.clone()))
         });
-        let compact = command.is_some_and(|name| name.eq_ignore_ascii_case("compact"));
+        let compact = command.is_some() && prompt.eq_ignore_ascii_case("/compact");
         if self.active_id.as_deref() == Some(id) {
             self.pop = None;
             self.status = if compact { Notice::Key("run.compacting") } else { Notice::default() };
@@ -1660,6 +1677,8 @@ impl Shell {
         if compact && session.context_cap == crate::live_usage::CONTEXT_CAP_256K {
             run.auto_compact_latched = true;
         }
+        run.context_ui.command = compact;
+        if compact { run.begin_compaction(None, None); }
         run.rejected_403.remove(&item.id);
         run.last_agent_use = std::time::Instant::now();
         run.prompt_in_flight = true;
@@ -1678,6 +1697,7 @@ impl Shell {
         let effort = session.effort;
         let approve = acp::AccessMode::from_settings(&self.settings.access_mode, self.cli_config.yolo);
         let proxy = self.settings.active_proxy();
+        let wake = self.pump.clone();
         run.spawn_turn(move |tx, cancelled| {
             if let Some((dir, proposed, events)) = title_save {
                 if let Ok(saved) = desktop::save_automatic_session_title(&dir, &id, &proposed) {
@@ -1686,8 +1706,8 @@ impl Shell {
                     }
                 }
             }
-            acp::send_turn(agent, &cli, &cwd, &id, &prompt, &item.images, &item.files, &model, &effort, approve,
-                &project_roots, proxy.as_deref(), tx, cancelled);
+            acp::send_turn(agent, &cli, &cwd, &id, &prompt, &item.images, &item.files, &model, &effort, session.context_cap, approve,
+                &project_roots, proxy.as_deref(), acp::LiveSender::new(tx, wake), cancelled);
         });
         self.sync_desktop_busy();
         cx.notify();
@@ -1748,21 +1768,32 @@ impl Shell {
         let cli = PathBuf::from(&self.cli.path);
         let approve = acp::AccessMode::from_settings(&self.settings.access_mode, self.cli_config.yolo);
         let proxy = self.settings.active_proxy();
-        let tx = self.event_tx.clone();
+        let tx = acp::LiveSender::new(self.event_tx.clone(), self.pump.clone());
         let project_roots = session_project_roots(&cwd, self.pending_project.as_ref().map(|draft| draft.dirs.as_slice()).unwrap_or_default());
         std::thread::spawn(move || acp::make_session(&cli, &cwd, &title, &model, approve, &project_roots, proxy.as_deref(), tx));
         cx.notify();
     }
 
     fn ensure_pump(&mut self, cx: &mut Context<Self>) {
-        if self.pump {
-            return;
-        }
-        self.pump = true;
+        if self.pump.is_some() { return; }
+        let (signal, wake) = smol::channel::bounded(1);
+        self.pump = Some(signal);
         cx.spawn(async move |this, cx| {
+            use std::time::{Duration, Instant};
             let mut delay_ms = 32;
+            let mut last_batch: Option<Instant> = None;
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(delay_ms)).await;
+                // The timer also drives tray actions, drafts, and completion settling.
+                // An idle window must not make the first reply wait for that timer.
+                let timer = cx.background_executor().timer(Duration::from_millis(delay_ms));
+                smol::future::or(async { let _ = wake.recv().await; }, timer).await;
+                if let Some(remaining) = last_batch.and_then(|at| Duration::from_millis(16).checked_sub(at.elapsed())) {
+                    cx.background_executor().timer(remaining).await;
+                }
+                // Consume the coalesced signal before draining. A concurrent send
+                // after this point will wake the next frame, even at the batch limit.
+                let _ = wake.try_recv();
+                last_batch = Some(Instant::now());
                 let next = this.update(cx, |shell, cx| {
                     shell.drain_events(cx);
                     let busy = shell.sync_desktop_busy();
@@ -1792,11 +1823,14 @@ impl Shell {
         }
         self.advance_session_calls(cx);
         self.environment_tick(cx);
+        if let Some(run) = self.active_id.as_ref().and_then(|id| self.runs.get_mut(id)) {
+            if run.context_ui.expire() { cx.notify(); }
+        }
         self.maybe_resume_goal(cx);
         let terminal_live = self.chat_workspace_theme() == WorkspaceTheme::Cyberpunk
             && !self.workspace_view.show_history && self.active_sending();
         if self.page == Page::Chat && self.last_run_animation.elapsed() >= std::time::Duration::from_millis(if terminal_live { 40 } else { 110 })
-            && self.runs.values().any(SessionRun::sending) {
+            && self.runs.values().any(|run| run.sending() || run.context_ui.compacting()) {
             self.last_run_animation = std::time::Instant::now();
             cx.notify();
         }
@@ -1825,7 +1859,7 @@ impl Shell {
         let now = std::time::Instant::now();
         for (id, run) in &mut self.runs {
             let start = session_batch.len();
-            run.drain_live_events(now, |event| {
+            let full = run.drain_live_events(now, |event| {
                 if session_batch.len() > start {
                     match (session_batch.last_mut().map(|(_, event)| event), &event) {
                         (Some(LiveEvent::Assistant(text)), LiveEvent::Assistant(chunk))
@@ -1838,6 +1872,9 @@ impl Shell {
                 }
                 session_batch.push((id.clone(), event));
             });
+            if full {
+                if let Some(wake) = &self.pump { let _ = wake.try_send(()); }
+            }
         }
         if !batch.is_empty() || !session_batch.is_empty() { self.history_generation = self.history_generation.wrapping_add(1); }
         if startup.is_empty() && batch.is_empty() && session_batch.is_empty() {
@@ -1952,7 +1989,9 @@ impl Shell {
                     Err(error) => error.into(),
                 },
                 StartupEvent::ModelConfigured { session_id, generation, result } => {
-                    if self.runs.get(&session_id).is_some_and(|run| run.config_generation == generation) && self.active_id.as_ref() == Some(&session_id) {
+                    if !self.runs.get(&session_id).is_some_and(|run| run.config_generation == generation) { continue; }
+                    if self.finish_context_switch(&session_id, &result, cx) { continue; }
+                    if self.active_id.as_ref() == Some(&session_id) {
                         self.status = match result {
                             Ok(true) => Notice::Key("run.modelApplied"),
                             Err(error) => Notice::Fields("run.applyFailed", vec![("error", error)]),
@@ -2068,19 +2107,35 @@ impl Shell {
                 }
                 cx.notify(); return;
             }
-            LiveEvent::Compacting(active) => {
-                if let Some(run) = self.runs.get_mut(id).filter(|run| run.sending()) {
-                    run.observe_progress(&LiveEvent::Compacting(active));
-                    if active || run.status == Notice::Key("run.compacting") {
-                        run.status = Notice::Key(if active { "run.compacting" } else { "run.working" });
-                        if self.active_id.as_deref() == Some(id) { self.status = run.status.clone(); }
-                        cx.notify();
-                    }
+            LiveEvent::ContextWindow { model, size } => {
+                self.confirm_context_window(id, &model, size, cx);
+                return;
+            }
+            LiveEvent::Note(message @ Notice::Fields("run.applyFailed", _)) => {
+                if let Some(run) = self.runs.get_mut(id) {
+                    if !run.queue.is_empty() { run.queue_paused = true; }
+                    run.context_ui.show(message, true);
                 }
+                cx.notify();
+                return;
+            }
+            LiveEvent::Compacting(event) => {
+                self.apply_compaction(id, event, cx);
                 return;
             }
             event => event,
         };
+        if self.runs.get(id).is_some_and(|run| run.context_ui.compacting()) {
+            let terminal = match &event {
+                LiveEvent::TurnFinished if self.runs[id].context_ui.command =>
+                    Some(acp::Compaction::Completed { before: None, after: None }),
+                LiveEvent::TurnFinished => Some(acp::Compaction::Failed(self.t("context.noResult"))),
+                LiveEvent::TurnStopped => Some(acp::Compaction::Cancelled),
+                LiveEvent::Failed(error) | LiveEvent::BackgroundFailed(error) => Some(acp::Compaction::Failed(error.clone())),
+                _ => None,
+            };
+            if let Some(compaction) = terminal { self.apply_compaction(id, compaction, cx); }
+        }
         match &event {
             LiveEvent::TurnFinished => crate::diagnostics::record("prompt:finished", true, 0),
             LiveEvent::TurnStopped => crate::diagnostics::record("prompt:stopped", true, 0),
@@ -2167,7 +2222,7 @@ impl Shell {
             }
             LiveEvent::Note(text) => { if active { self.status = text.into(); } }
             LiveEvent::Usage(_) | LiveEvent::Commands(_) | LiveEvent::Models { .. } | LiveEvent::SessionConnected(_)
-            | LiveEvent::Codebase(_) | LiveEvent::Compacting(_) | LiveEvent::PromptDispatch => {},
+            | LiveEvent::Codebase(_) | LiveEvent::Compacting(_) | LiveEvent::ContextWindow { .. } | LiveEvent::PromptDispatch => {},
             LiveEvent::SessionMade { .. } | LiveEvent::DirPicked(_) | LiveEvent::FilesPicked { .. }
             | LiveEvent::InterjectResult { .. } | LiveEvent::Plan(_) | LiveEvent::Goal(_)
             | LiveEvent::Subagent(_) | LiveEvent::ChildStream { .. } => {}
@@ -2321,7 +2376,7 @@ impl Shell {
         match event {
             LiveEvent::Note(text) => self.status = text.into(),
             LiveEvent::Usage(_) | LiveEvent::Commands(_) | LiveEvent::Models { .. } | LiveEvent::SessionConnected(_)
-            | LiveEvent::Codebase(_) | LiveEvent::Compacting(_) | LiveEvent::PromptDispatch => {},
+            | LiveEvent::Codebase(_) | LiveEvent::Compacting(_) | LiveEvent::ContextWindow { .. } | LiveEvent::PromptDispatch => {},
             LiveEvent::Ready(agent) => agent.shutdown(),
             LiveEvent::Assistant(text) => self.append_stream(Role::Assistant, text),
             LiveEvent::Thought(text) => self.append_stream(Role::Thought, text),
@@ -2682,7 +2737,10 @@ impl Shell {
         let access = acp::AccessMode::from_settings(&self.settings.access_mode, self.cli_config.yolo);
         let proxy = self.settings.active_proxy();
         run.opening_agent = true;
-        run.spawn_turn(move |tx, cancelled| acp::connect_session(&cli, &cwd, &id, access, &project_roots, proxy.as_deref(), tx, cancelled));
+        let context_cap = session.context_cap;
+        let wake = self.pump.clone();
+        run.spawn_turn(move |tx, cancelled| acp::connect_session(&cli, &cwd, &id, context_cap, access, &project_roots,
+            proxy.as_deref(), acp::LiveSender::new(tx, wake), cancelled));
     }
 
     fn close_tab(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -3415,6 +3473,9 @@ impl Render for Shell {
         let wallpaper = self.wallpaper_layer(window, cx);
         if matches!(self.pop, Some(ComposerPop::Model | ComposerPop::Models)) && (self.page != Page::Chat || !self.model_enabled() || self.modal_open()) {
             self.pop = None;
+        }
+        if !matches!(self.pop, Some(ComposerPop::Model | ComposerPop::Models)) {
+            self.effort_slider = Default::default();
         }
         let paint = self.paint();
         let text_system = window.text_system().clone();
@@ -4856,6 +4917,7 @@ impl Shell {
     fn chat_footer(&self, page: gpui::Div, column_width: f32, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
         page
             .children(self.loop_card(cx))
+            .children(self.context_feedback((column_width - 64.).max(0.)))
             .children(self.run_status((column_width - 64.).max(0.)))
             .when(!self.sidebar_visible(), |page| {
                 let p = self.paint();
@@ -5360,7 +5422,7 @@ impl Shell {
 
     fn run_status(&self, width: f32) -> Option<AnyElement> {
         let run = self.runs.get(self.active_id.as_ref()?)?;
-        if !run.sending() { return None; }
+        if !run.sending() || run.context_ui.compacting() { return None; }
         let (label, since) = if run.call_waiting {
             (self.t("run.waitThread"), run.run_started?)
         } else {
@@ -6589,27 +6651,6 @@ impl Shell {
                 blur_radius: px(32.),
                 spread_radius: px(0.),
             }])
-    }
-
-    fn write_context_cap(&mut self, cap: u64, cx: &mut Context<Self>) {
-        let cap = crate::live_usage::normalize_context_cap(cap);
-        let Some(session) = self.active().map(|session| (session.dir.clone(), session.id.clone())) else {
-            self.status = Notice::Key("run.modelFirst");
-            cx.notify();
-            return;
-        };
-        let (dir, id) = session;
-        match desktop::save_session_context_cap(&dir, cap) {
-            Ok(()) => {
-                if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
-                    session.context_cap = cap;
-                }
-                self.status = Notice::Key(if cap == crate::live_usage::CONTEXT_CAP_256K { "chat.context256kOn" } else { "chat.contextDefaultOn" });
-                self.maybe_auto_compact(&id, cx);
-            }
-            Err(err) => self.status = Notice::Fields("run.modelError", vec![("error", err.to_string())]),
-        }
-        cx.notify();
     }
 
     fn composer_status_chip(&self, command: Option<&SlashHit>, width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -8613,6 +8654,8 @@ mod tests {
             shell.sessions_loading = false;
             shell.cli.path = dir.join("missing-fixture-cli.exe").display().to_string();
             shell.collapsed.insert(project.clone());
+            shell.runtime_path = dir.join("native-runtime.json");
+            shell.restore_runtime();
             shell
         });
         cx.simulate_resize(gpui::size(px(1280.), px(900.)));
@@ -8630,6 +8673,7 @@ mod tests {
         let worker = cx.update(|window, app| {
             let worker = shell.update(app, |shell, cx| {
                 shell.apply_session_live("task", LiveEvent::TurnFinished, cx);
+                shell.persist_runtime().unwrap();
                 assert_eq!(shell.settings.project_order, [project.as_str(), r"D:\other", r"D:\unrelated"]);
                 assert_eq!(shell.settings.session_order, ["task", "fresh", "sibling", "other"]);
                 assert_eq!(shell.settings.archived, HashSet::from(["archived".into()]));
@@ -8641,6 +8685,7 @@ mod tests {
         assert!(cx.debug_bounds("session-task-running").is_none());
         assert_eq!(cx.debug_bounds("session-task-idle").unwrap().top(), promoted.top());
         worker.join().unwrap();
+        std::fs::remove_file(dir.join("native-runtime.json")).unwrap();
         std::fs::remove_file(dir.join("desktop-ui.json")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
@@ -8668,6 +8713,8 @@ mod tests {
                 messages: 0, dir: dir.clone(),
             });
             shell.cli.path = dir.join("missing-fixture-cli.exe").display().to_string();
+            shell.runtime_path = dir.join("native-runtime.json");
+            shell.restore_runtime();
             shell
         });
         let worker = cx.update(|_, app| shell.update(app, |shell, cx| {
@@ -10119,6 +10166,34 @@ mod tests {
         run.call_waiting = false; run.call_reserved = true;
         assert!(run.take_next_queued().is_none());
         run.call_reserved = false; assert_eq!(run.take_next_queued().unwrap().id, 1);
+    }
+
+    #[gpui::test]
+    fn stream_wakes_without_polling_and_drains_bursts_in_order(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = cx.add_window_view(|_, cx| {
+            let mut shell = Shell::new_view(Default::default(), Default::default(), vec![], cx);
+            shell.active_id = Some("stream".into());
+            let mut run = SessionRun::new();
+            run.prompt_in_flight = true;
+            shell.runs.insert("stream".into(), run);
+            shell.ensure_pump(cx);
+            shell
+        });
+        cx.run_until_parked();
+        let tx = cx.update(|_, app| {
+            let shell = shell.read(app);
+            acp::LiveSender::new(shell.runs["stream"].tx.clone(), shell.pump.clone())
+        });
+        let chunks = (0..257).map(|i| format!("{i}中")).collect::<Vec<_>>();
+        for chunk in &chunks { tx.send(LiveEvent::Assistant(chunk.clone())).unwrap(); }
+        // The first batch is visible before any timer has fired.
+        cx.run_until_parked();
+        cx.update(|_, app| assert!(shell.read(app).lines[0].body.starts_with("0中")));
+        for _ in 0..2 {
+            cx.background_executor.advance_clock(std::time::Duration::from_millis(16));
+            cx.run_until_parked();
+        }
+        cx.update(|_, app| assert_eq!(shell.read(app).lines[0].body, chunks.concat()));
     }
 
     #[gpui::test]

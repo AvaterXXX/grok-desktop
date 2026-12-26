@@ -1,6 +1,7 @@
 (function initModelInfo(global) {
-  // Official rates verified 2026-10-02. Fast is a Build/Cursor speed tier.
-  // https://docs.x.ai/developers/release-notes (September 21, 2026)
+  // Grok 4.7 Build and public API long-context thresholds checked 2026-12-23.
+  // https://docs.grok.com/build/agents-window/models-and-pricing
+  // https://docs.grok.com/developers/models/grok-4.7
   const MODELS = {
     "grok-4.5": { context: 500000, input: 2, cache: 0.3, output: 6 },
     "grok-4.6": { context: 500000, input: 2, cache: 0.5, output: 6 },
@@ -46,8 +47,11 @@
     const name = modelFamilyOf(id);
     const base = MODELS[name];
     if (!base) return null;
-    const longContext = numberOrNull(promptTokens) > 200000;
-    // Fast long context is 1.5x the standard long-context rate, not 2x.
+    const build47 =
+      name === "grok-4.7-fast" ||
+      (name === "grok-4.7" && /(?:^|[-_ .?])build(?:$|[-_ .?])/i.test(id));
+    const longContext = numberOrNull(promptTokens) > (build47 ? 256000 : 200000);
+    // Fast rises from 2x to 3x the standard rate.
     const multiplier = longContext ? (name === "grok-4.7-fast" ? 1.5 : 2) : 1;
     return {
       name,

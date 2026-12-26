@@ -239,11 +239,12 @@ fn row_from_summary_data(file: &Path, data: &Value) -> Option<SessionRow> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let context_cap = data
-        .get("context_cap")
-        .and_then(Value::as_u64)
-        .map(crate::live_usage::normalize_context_cap)
-        .unwrap_or(0);
+    // Modern CLI versions persist the chosen window in the session summary.
+    // Older desktop versions stored only a local early-compaction threshold.
+    let context_cap = data.get("context_window").and_then(Value::as_u64)
+        .filter(|size| matches!(*size, crate::live_usage::CONTEXT_CAP_256K | crate::live_usage::CONTEXT_WINDOW_500K))
+        .or_else(|| data.get("context_cap").and_then(Value::as_u64))
+        .map(crate::live_usage::normalize_context_cap).unwrap_or(0);
     let messages = data
         .get("num_chat_messages")
         .or_else(|| data.get("num_messages"))

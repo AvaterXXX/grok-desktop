@@ -34,7 +34,7 @@ impl Shell {
             self.settings.session_order = sessions;
             self.settings.project_order = projects;
             // Coalesce automatic writes in the application pump, away from the send event.
-            self.pending_sidebar_order_save |= self.pump;
+            self.pending_sidebar_order_save |= self.pump.is_some();
         }
         if self.page == Page::Chat && self.active_id.as_deref() == Some(id) && self.query.trim().is_empty() {
             let was_collapsed = self.collapsed.remove(&key);

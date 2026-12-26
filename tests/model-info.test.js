@@ -36,16 +36,18 @@ test("uses Grok 4.7 official short and long-context rates, including the Fast ti
   const ordinary = { name: "grok-4.7", input: 2, cache: 0.5, output: 6, longContext: false };
   const fast = { name: "grok-4.7-fast", input: 4, cache: 1, output: 12, longContext: false };
   assert.deepEqual(apiRatesForModel("grok-4.7-build", 0), ordinary);
-  assert.deepEqual(apiRatesForModel("grok-4.7-build", 200000), ordinary);
-  assert.deepEqual(apiRatesForModel("grok-4.7-build-fast", 200000), fast);
-  assert.deepEqual(apiRatesForModel("grok-4.7-build", 200001), {
+  assert.deepEqual(apiRatesForModel("grok-4.7", 200000), ordinary);
+  assert.equal(apiRatesForModel("grok-4.7", 200001).longContext, true);
+  assert.deepEqual(apiRatesForModel("grok-4.7-build", 256000), ordinary);
+  assert.deepEqual(apiRatesForModel("grok-4.7-build-fast", 256000), fast);
+  assert.deepEqual(apiRatesForModel("grok-4.7-build", 256001), {
     name: "grok-4.7",
     input: 4,
     cache: 1,
     output: 12,
     longContext: true,
   });
-  assert.deepEqual(apiRatesForModel("grok-4.7-build-fast", 200001), {
+  assert.deepEqual(apiRatesForModel("grok-4.7-build-fast", 256001), {
     name: "grok-4.7-fast",
     input: 6,
     cache: 1.5,
@@ -61,7 +63,7 @@ test("charges cached input separately and uses the request prompt length for sur
   assert.equal(estimateApiUsd({ ...parts, modelId: "grok-4.7" }), 0.233);
   assert.equal(estimateApiUsd({ ...parts, modelId: "grok-4.7-build-fast" }), 0.466);
   assert.equal(estimateApiUsd({ ...parts, modelId: "grok-4.7", promptTokens: 210000 }), 0.466);
-  assert.equal(estimateApiUsd({ ...parts, modelId: "grok-4.7-fast", promptTokens: 210000 }), 0.699);
+  assert.equal(estimateApiUsd({ ...parts, modelId: "grok-4.7-fast", promptTokens: 210000 }), 0.466);
   assert.equal(estimateApiUsd({ modelId: "grok-4.7", input: 1000, cache: 2000 }), 0.0005);
   assert.equal(estimateApiUsd({ modelId: "grok-4.7", input: -100, output: NaN, cache: true }), 0);
 });
@@ -124,7 +126,7 @@ test("the browser loads the same model metadata without Node privileges", () => 
     500000,
   );
   assert.equal(
-    vm.runInContext('GrokModelInfo.apiRatesForModel("grok-4.7-build-fast", 200001).input', context),
+    vm.runInContext('GrokModelInfo.apiRatesForModel("grok-4.7-build-fast", 256001).input', context),
     6,
   );
 });

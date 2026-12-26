@@ -396,3 +396,19 @@
  }
  
  /// A line of text that has been wrapped to fit a given width
+diff --git a/src/platform.rs b/src/platform.rs
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1793,7 +1793,11 @@
+                 let pixmap = svg_renderer.render_pixmap(&self.bytes, SvgSize::ScaleFactor(1.0))?;
+ 
+-                let buffer =
++                let mut buffer =
+                     image::ImageBuffer::from_raw(pixmap.width(), pixmap.height(), pixmap.take())
+                         .unwrap();
++                // In-memory SVGs need the same pixel conversion as file-backed SVGs.
++                for pixel in buffer.chunks_exact_mut(4) {
++                    crate::swap_rgba_pa_to_bgra(pixel);
++                }
+ 
+                 SmallVec::from_elem(Frame::new(buffer), 1)

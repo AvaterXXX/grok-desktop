@@ -12,8 +12,6 @@ fn paths(value: &Value) -> Vec<PathBuf> {
 fn queued(value: &Value) -> Option<QueuedTurn> {
     Some(QueuedTurn { id: value["id"].as_u64()?, text: value["text"].as_str()?.into(), images: paths(&value["images"]), files: paths(&value["files"]) })
 }
-fn state_path() -> PathBuf { crate::paths::app_config_dir().join("native-runtime.json") }
-
 impl Shell {
     pub(super) fn persist_runtime(&mut self) -> Result<(), String> {
         if !self.runtime_loaded { return Err("待发消息尚未恢复，暂不能保存或重启".into()); }
@@ -37,13 +35,13 @@ impl Shell {
         if entries.is_empty() && self.runtime_saved.is_empty() { return Ok(()); }
         let text = serde_json::to_string(&json!({"schemaVersion": 1, "sessions": entries})).map_err(|error| error.to_string())?;
         if text == self.runtime_saved { return Ok(()); }
-        crate::file_store::write_atomic(&state_path(), text.as_bytes()).map_err(|error| error.to_string())?;
+        crate::file_store::write_atomic(&self.runtime_path, text.as_bytes()).map_err(|error| error.to_string())?;
         self.runtime_saved = text; Ok(())
     }
 
     pub(super) fn restore_runtime(&mut self) {
         if self.runtime_loaded { return; }
-        let text = match std::fs::read_to_string(state_path()) {
+        let text = match std::fs::read_to_string(&self.runtime_path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => { self.runtime_loaded = true; return; }
             Err(error) => { self.status = Notice::Fields("run.pendingError", vec![("error", error.to_string())]); return; }

@@ -23,6 +23,26 @@ pub struct Agent {
     shared: Arc<Shared>,
 }
 
+/// Payloads stay in their per-session FIFO. Only the wakeup is coalesced, so
+/// the CLI reader never waits for a frame or loses a chunk when the UI is busy.
+#[derive(Clone)]
+pub struct LiveSender {
+    events: Sender<LiveEvent>,
+    wake: Option<smol::channel::Sender<()>>,
+}
+
+impl LiveSender {
+    pub fn new(events: Sender<LiveEvent>, wake: Option<smol::channel::Sender<()>>) -> Self {
+        Self { events, wake }
+    }
+
+    pub fn send(&self, event: LiveEvent) -> Result<(), mpsc::SendError<LiveEvent>> {
+        self.events.send(event)?;
+        if let Some(wake) = &self.wake { let _ = wake.try_send(()); }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessMode { Safe, Balanced, Full, FullYolo }
 
@@ -42,6 +62,40 @@ impl AccessMode {
     }
 }
 
+#[derive(Default)]
+struct ModelWindows {
+    offered: HashMap<String, Vec<u64>>,
+    selected: Option<(String, u64)>,
+}
+
+impl ModelWindows {
+    fn include_cached_choices(&mut self, models: &[crate::desktop::ModelChoice]) {
+        use crate::live_usage::{CONTEXT_CAP_256K, CONTEXT_WINDOW_500K};
+        // During startup ACP may publish only the default size. This cache is a
+        // hint to request a switch, never evidence that a switch succeeded.
+        for m in models {
+            if m.context_size == Some(CONTEXT_CAP_256K as f64) && m.max_context == Some(CONTEXT_WINDOW_500K) {
+                self.offered.entry(m.id.clone()).or_insert_with(|| vec![CONTEXT_CAP_256K, CONTEXT_WINDOW_500K]);
+            }
+        }
+    }
+
+    fn target(&self, model: &str, cap: u64) -> Option<u64> {
+        use crate::live_usage::{CONTEXT_CAP_256K, CONTEXT_WINDOW_500K};
+        let choices = self.offered.get(model)?;
+        if !choices.contains(&CONTEXT_CAP_256K) || !choices.contains(&CONTEXT_WINDOW_500K) { return None; }
+        Some(if cap == CONTEXT_CAP_256K { CONTEXT_CAP_256K } else { CONTEXT_WINDOW_500K })
+    }
+}
+
+#[derive(Clone)]
+struct DesiredConfiguration {
+    generation: u64,
+    model: String,
+    effort: String,
+    context_cap: u64,
+}
+
 struct Shared {
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<TerminalProcess>>,
@@ -54,7 +108,8 @@ struct Shared {
     effort: Mutex<String>,
     effort_options: (Mutex<Option<EffortOptions>>, Condvar),
     configuration: Mutex<()>,
-    desired_configuration: Mutex<Option<(u64, String, String)>>,
+    desired_configuration: Mutex<Option<DesiredConfiguration>>,
+    windows: Mutex<ModelWindows>,
     configuration_generation: AtomicU64,
     cwd: PathBuf,
     extra_roots: Vec<PathBuf>,
@@ -63,7 +118,7 @@ struct Shared {
     hydrate: AtomicBool,
     access_mode: AccessMode,
     proxy: Option<String>,
-    tx: Sender<LiveEvent>,
+    tx: LiveSender,
     terminals: Mutex<HashMap<String, Arc<Term>>>,
     host_approvals: Mutex<HashMap<String, HostApproval>>,
     stopping: AtomicBool,
@@ -193,7 +248,8 @@ impl PromptTracker {
             if let Some(id) = prompt_id { self.foreground_id = Some(id.to_string()); }
         }
         if !host && streamed {
-            let reply = kind == "agent_message_chunk" && !chunk_text(update).trim().is_empty();
+            let reply = kind == "agent_message_chunk" && plain_text_chunk(update)
+                .map_or_else(|| !chunk_text(update).trim().is_empty(), |text| !text.trim().is_empty());
             if self.active.is_none() {
                 // Anonymous late fragments carry no evidence of a new turn.
                 // A background wake or a new prompt ID establishes activity.
@@ -279,12 +335,46 @@ pub fn host_permission_token(id: &Value) -> Option<&str> {
     id.as_str().filter(|token| token.starts_with("desktop-approval:"))
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Compaction {
+    Started { used: Option<u64>, window: Option<u64> },
+    Completed { before: Option<u64>, after: Option<u64> },
+    Failed(String),
+    Cancelled,
+}
+
+impl Compaction {
+    fn from_update(kind: &str, value: &Value) -> Option<Self> {
+        let number = |key: &str, alias: &str| value[key].as_u64().or_else(|| value[alias].as_u64());
+        let status = match kind {
+            "auto_compact_started" | "autoCompactStarted" | "compact_started" => "started",
+            "auto_compact_completed" | "autoCompactCompleted" | "compact_completed" => "completed",
+            "auto_compact_failed" | "autoCompactFailed" | "compact_failed" => "failed",
+            "auto_compact_cancelled" | "auto_compact_canceled" | "autoCompactCancelled" | "compact_cancelled" => "cancelled",
+            _ => {
+                if !["sessionUpdate", "type", "title", "kind", "message", "detail"]
+                    .iter().filter_map(|key| value[*key].as_str()).any(crate::tools::looks_like_compact) { return None; }
+                value["status"].as_str().unwrap_or(kind)
+            }
+        };
+        Some(match status {
+            "failed" | "error" => Self::Failed(value["error"].as_str().unwrap_or_default().to_owned()),
+            "cancelled" | "canceled" | "stopped" => Self::Cancelled,
+            _ if crate::tools::is_terminal_tool_status(status) || status.ends_with("_completed") => Self::Completed {
+                before: number("tokens_before", "tokensBefore"), after: number("tokens_after", "tokensAfter"),
+            },
+            _ => Self::Started { used: number("tokens_used", "tokensUsed"), window: number("context_window", "contextWindow") },
+        })
+    }
+}
+
 pub enum LiveEvent {
     Note(crate::i18n::Notice),
     Commands(Vec<crate::slash::SlashHit>),
-    Models { current: String, available: Vec<(String, String)> },
+    Models { current: String, available: Vec<(String, String, Option<u64>)> },
     Codebase(crate::work::CodebaseChange),
-    Compacting(bool),
+    Compacting(Compaction),
+    ContextWindow { model: String, size: u64 },
     ToolContent { id: String, content: Value },
     Ready(Agent),
     SessionConnected(Result<(), String>),
@@ -321,16 +411,22 @@ pub enum LiveEvent {
     FilesPicked { session_id: String, paths: Vec<PathBuf> },
 }
 
-pub fn connect_session(cli: &Path, cwd: &Path, session: &str, access_mode: AccessMode, extra_roots: &[PathBuf], proxy: Option<&str>,
-    tx: Sender<LiveEvent>, cancelled: Arc<AtomicBool>) {
+pub fn connect_session(cli: &Path, cwd: &Path, session: &str, context_cap: u64, access_mode: AccessMode, extra_roots: &[PathBuf], proxy: Option<&str>,
+    tx: LiveSender, cancelled: Arc<AtomicBool>) {
     let result = Agent::start(cli, cwd, access_mode, extra_roots, proxy, tx.clone()).and_then(|agent| {
         if cancelled.load(Ordering::SeqCst) || tx.send(LiveEvent::Ready(agent.clone())).is_err() {
             agent.shutdown();
             return Ok(());
         }
-        let result = agent.load_session(session);
-        if result.is_err() { agent.shutdown(); }
-        result
+        if let Err(error) = agent.load_session(session) {
+            agent.shutdown();
+            return Err(error);
+        }
+        if let Err(error) = agent.configure("", "", context_cap) {
+            // Keep the loaded session usable so the user can choose a different window.
+            let _ = tx.send(LiveEvent::Note(crate::i18n::Notice::Fields("run.applyFailed", vec![("error", error)])));
+        }
+        Ok(())
     });
     if !cancelled.load(Ordering::SeqCst) { let _ = tx.send(LiveEvent::SessionConnected(result)); }
 }
@@ -345,10 +441,11 @@ pub fn send_turn(
     file_paths: &[PathBuf],
     model: &str,
     effort: &str,
+    context_cap: u64,
     access_mode: AccessMode,
     extra_roots: &[PathBuf],
     proxy: Option<&str>,
-    tx: Sender<LiveEvent>,
+    tx: LiveSender,
     cancelled: Arc<AtomicBool>,
 ) {
     let agent = match reuse_or_start(existing, cli, cwd, access_mode, extra_roots, proxy, &tx) {
@@ -367,7 +464,7 @@ pub fn send_turn(
         return;
     }
     if cancelled.load(Ordering::SeqCst) { agent.shutdown(); return; }
-    if let Err(err) = agent.configure(model, effort) {
+    if let Err(err) = agent.configure(model, effort, context_cap) {
         if !cancelled.load(Ordering::SeqCst) { let _ = tx.send(LiveEvent::Failed(err)); }
         return;
     }
@@ -385,9 +482,10 @@ pub fn send_turn(
     }
 }
 
-pub fn make_session(cli: &Path, cwd: &Path, title: &str, model: &str, access_mode: AccessMode, extra_roots: &[PathBuf], proxy: Option<&str>, tx: Sender<LiveEvent>) {
+pub fn make_session(cli: &Path, cwd: &Path, title: &str, model: &str, access_mode: AccessMode, extra_roots: &[PathBuf], proxy: Option<&str>, tx: LiveSender) {
     let events = mpsc::channel();
-    let agent = match Agent::start(cli, cwd, access_mode, extra_roots, proxy, events.0.clone()) {
+    let agent_tx = LiveSender::new(events.0.clone(), tx.wake.clone());
+    let agent = match Agent::start(cli, cwd, access_mode, extra_roots, proxy, agent_tx) {
         Ok(agent) => agent,
         Err(err) => {
             let _ = tx.send(LiveEvent::Failed(err));
@@ -396,8 +494,14 @@ pub fn make_session(cli: &Path, cwd: &Path, title: &str, model: &str, access_mod
     };
     match agent.new_session().and_then(|id| crate::sessions::ensure_new_session(&id, &agent.shared.cwd, title)) {
         Ok(mut session) => {
-            if !model.is_empty() && agent.configure(model, "").is_ok() { session.model = model.into(); }
-            if agent.configure("", "xhigh").is_ok() { session.effort = "xhigh".into(); }
+            match agent.configure(model, "", session.context_cap) {
+                Ok(()) if !model.is_empty() => session.model = model.into(),
+                Err(error) => {
+                    let _ = agent.shared.tx.send(LiveEvent::Note(crate::i18n::Notice::Fields("run.applyFailed", vec![("error", error)])));
+                }
+                _ => {}
+            }
+            if agent.configure("", "xhigh", session.context_cap).is_ok() { session.effort = "xhigh".into(); }
             if tx.send(LiveEvent::SessionMade { session, agent: agent.clone(), events }).is_err() {
                 agent.shutdown();
             }
@@ -416,7 +520,7 @@ fn reuse_or_start(
     access_mode: AccessMode,
     extra_roots: &[PathBuf],
     proxy: Option<&str>,
-    tx: &Sender<LiveEvent>,
+    tx: &LiveSender,
 ) -> Result<Agent, String> {
     if !cwd.is_dir() {
         return Err(format!("工作目录不存在或无法访问：{}", cwd.display()));
@@ -432,7 +536,7 @@ fn reuse_or_start(
 }
 
 impl Agent {
-    fn start(cli: &Path, cwd: &Path, access_mode: AccessMode, extra_roots: &[PathBuf], proxy: Option<&str>, tx: Sender<LiveEvent>) -> Result<Self, String> {
+    fn start(cli: &Path, cwd: &Path, access_mode: AccessMode, extra_roots: &[PathBuf], proxy: Option<&str>, tx: LiveSender) -> Result<Self, String> {
         if !cli.is_file() {
             return Err("未检测到 grok CLI".into());
         }
@@ -464,6 +568,7 @@ impl Agent {
             model: Mutex::new(String::new()),
             effort: Mutex::new(String::new()),
             effort_options: Default::default(),
+            windows: Default::default(),
             configuration: Mutex::new(()), desired_configuration: Mutex::new(None), configuration_generation: AtomicU64::new(0),
             cwd,
             extra_roots: extra_roots.to_vec(),
@@ -613,37 +718,67 @@ impl Agent {
         Ok(())
     }
 
-    pub fn stage_configuration(&self, model: String, effort: String) -> u64 {
+    pub fn stage_configuration(&self, model: String, effort: String, context_cap: u64) -> u64 {
         let mut desired = self.shared.desired_configuration.lock().unwrap_or_else(|poison| poison.into_inner());
         let generation = self.shared.configuration_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        *desired = Some((generation, model, effort)); generation
+        *desired = Some(DesiredConfiguration { generation, model, effort, context_cap });
+        generation
     }
 
     pub fn apply_configuration(&self, generation: u64) -> Result<bool, String> {
         let _guard = self.shared.configuration.lock().map_err(|_| "内部锁失败")?;
         let desired = self.shared.desired_configuration.lock().map_err(|_| "内部锁失败")?.clone();
-        let Some((latest, model, effort)) = desired else { return Ok(false); };
-        if latest != generation { return Ok(false); }
-        self.configure_locked(&model, &effort)?; Ok(true)
+        let Some(next) = desired else { return Ok(false); };
+        if next.generation != generation { return Ok(false); }
+        let result = self.configure_locked(&next.model, &next.effort, next.context_cap);
+        if result.is_err() {
+            let mut desired = self.shared.desired_configuration.lock().map_err(|_| "内部锁失败")?;
+            if desired.as_ref().is_some_and(|v| v.generation == generation) { *desired = None; }
+        }
+        result.map(|_| true)
     }
 
-    fn configure(&self, model: &str, effort: &str) -> Result<(), String> {
+    fn configure(&self, model: &str, effort: &str, context_cap: u64) -> Result<(), String> {
         let _guard = self.shared.configuration.lock().map_err(|_| "内部锁失败")?;
         let desired = self.shared.desired_configuration.lock().map_err(|_| "内部锁失败")?.clone();
-        if let Some((_, model, effort)) = desired { self.configure_locked(&model, &effort) }
-        else { self.configure_locked(model, effort) }
+        if let Some(next) = desired { self.configure_locked(&next.model, &next.effort, next.context_cap) }
+        else { self.configure_locked(model, effort, context_cap) }
     }
 
-    fn configure_locked(&self, model: &str, effort: &str) -> Result<(), String> {
+    pub fn selected_window(&self, model: &str) -> Option<u64> {
+        self.shared.windows.lock().ok()?.selected.as_ref().filter(|(id, _)| id == model).map(|(_, size)| *size)
+    }
+
+    pub fn supports_window_switch(&self, model: &str) -> bool {
+        self.shared.windows.lock().is_ok_and(|w| w.target(model, 0).is_some())
+    }
+
+    fn configure_locked(&self, model: &str, effort: &str, context_cap: u64) -> Result<(), String> {
         let session = self.shared.session_id.lock().map_err(|_| "内部锁失败".to_string())?.clone();
         if session.is_empty() { return Err("会话还没接上".into()); }
-        let change_model = !model.is_empty()
-            && self.shared.model.lock().map(|current| current.as_str() != model).unwrap_or(true);
-        if change_model {
+        let current = self.shared.model.lock().map_err(|_| "内部锁失败")?.clone();
+        let model = if model.is_empty() { current.as_str() } else { model };
+        let change_model = current != model;
+        let window = self.shared.windows.lock().map_err(|_| "内部锁失败")?.target(model, context_cap);
+        if let Some(size) = window {
+            if change_model || self.selected_window(model) != Some(size) {
+                // This is an ACP model setting even when the model ID stays the same.
+                self.call("session/set_model", json!({
+                    "sessionId": session, "modelId": model, "_meta": { "contextWindow": size }
+                }), Duration::from_secs(30)).map_err(|err| format!("切换上下文失败：{err}"))?;
+                if self.selected_window(model) != Some(size) {
+                    return Err(format!("CLI 未确认 {}K 上下文", size / 1000));
+                }
+                let _ = self.shared.tx.send(LiveEvent::ContextWindow { model: model.to_string(), size });
+            }
+        } else if change_model {
             if self.set_select_option(&session, "model", model).is_err() {
                 self.call("session/set_model", json!({ "sessionId": session, "modelId": model }), Duration::from_secs(30))
                     .map_err(|err| format!("设置模型失败：{err}"))?;
             }
+            self.shared.windows.lock().map_err(|_| "内部锁失败")?.selected = None;
+        }
+        if change_model {
             if let Ok(mut current) = self.shared.model.lock() { *current = model.to_string(); }
             if let Ok(mut current) = self.shared.effort.lock() { current.clear(); }
         }
@@ -718,17 +853,39 @@ impl Agent {
         let models = value.get("models").unwrap_or(value);
         let current = models["currentModelId"].as_str().unwrap_or("").to_string();
         let mut seen = HashSet::new();
+        let mut windows = ModelWindows::default();
         let available: Vec<_> = models.get("availableModels").or_else(|| models.get("available"))
             .and_then(Value::as_array).into_iter().flatten().filter_map(|item| {
                 let id = item.get("modelId").or_else(|| item.get("id"))?.as_str()?;
                 if id.is_empty() || !seen.insert(id) { return None; }
-                Some((id.to_string(), item["name"].as_str().unwrap_or("").to_string()))
+                let meta = &item["_meta"];
+                let mut choices = meta["contextWindows"].as_array().into_iter().flatten()
+                    .filter_map(Value::as_u64).filter(|&n| n > 0).collect::<Vec<_>>();
+                let default = meta["totalContextTokens"].as_u64().filter(|&size| size > 0);
+                if !choices.is_empty() {
+                    if let Some(n) = default.filter(|n| !choices.contains(n)) { choices.push(n); }
+                }
+                let max_context = choices.iter().copied().max().or(default);
+                if !choices.is_empty() { windows.offered.insert(id.to_owned(), choices); }
+                if id == current {
+                    windows.selected = meta["contextWindow"].as_u64().filter(|&n| n > 0).map(|n| (id.to_owned(), n));
+                }
+                Some((id.to_string(), item["name"].as_str().unwrap_or("").to_string(), max_context))
             }).collect();
+        if !windows.offered.contains_key(&current) || available.iter().any(|(id, _, _)| !windows.offered.contains_key(id)) {
+            windows.include_cached_choices(&crate::desktop::load_models());
+        }
+        if let Ok(mut known) = self.shared.windows.lock() { *known = windows; }
         if !current.is_empty() {
             if let Ok(mut model) = self.shared.model.lock() { *model = current.clone(); }
         }
         if !available.is_empty() || !current.is_empty() {
-            let _ = self.shared.tx.send(LiveEvent::Models { current, available });
+            let _ = self.shared.tx.send(LiveEvent::Models { current: current.clone(), available });
+        }
+        if !current.is_empty() {
+            if let Some(size) = self.selected_window(&current) {
+                let _ = self.shared.tx.send(LiveEvent::ContextWindow { model: current, size });
+            }
         }
     }
 
@@ -736,6 +893,13 @@ impl Agent {
         let session = self.shared.session_id.lock().map(|id| id.clone()).unwrap_or_default();
         if session.is_empty() {
             return Err("会话还没接上".into());
+        }
+        if image_paths.is_empty() && file_paths.is_empty() && text.trim().eq_ignore_ascii_case("/compact") {
+            // ACP accepts ordinary text prompts verbatim. Only the compact RPC confirms
+            // that the conversation really was summarized, even before the first prompt.
+            let _ = self.shared.tx.send(LiveEvent::PromptDispatch);
+            self.call("_x.ai/compact_conversation", json!({ "sessionId": session }), Duration::from_secs(300))?;
+            return Ok("end_turn".into());
         }
         const MAX_IMAGE_BYTES: usize = 3_670_016;
         let mut blocks = Vec::new();
@@ -965,13 +1129,12 @@ fn dispatch_line(shared: &Arc<Shared>, line: &str) {
     let Some(method) = value.get("method").and_then(Value::as_str) else {
         return;
     };
-    let params = value.get("params").cloned().unwrap_or(Value::Null);
+    let params = value.get("params").unwrap_or(&Value::Null);
     if value.get("id").is_none() {
-        on_notification(shared, method, &params);
+        on_notification(shared, method, params);
         return;
     }
-    let id = value.get("id").cloned().unwrap_or(Value::Null);
-    on_request(shared, method, &id, &params);
+    on_request(shared, method, &value["id"], params);
 }
 
 fn deliver(shared: &Shared, id: u64, value: &Value) {
@@ -987,6 +1150,8 @@ fn deliver(shared: &Shared, id: u64, value: &Value) {
     if let Some(error) = value.get("error") {
         let message = if error["code"].as_i64() == Some(-32602) && error["data"].as_str() == Some(EFFORT_NOT_AVAILABLE) {
             EFFORT_NOT_AVAILABLE
+        } else if error["data"]["kind"] == "compact_failed" {
+            error["data"]["message"].as_str().unwrap_or("压缩上下文失败")
         } else {
             error.get("message").and_then(Value::as_str).unwrap_or("CLI 返回错误")
         };
@@ -1017,15 +1182,17 @@ fn on_notification(shared: &Shared, method: &str, params: &Value) {
     }
     let update = params.get("update").unwrap_or(params);
     let kind = update.get("sessionUpdate").or_else(|| update.get("type")).and_then(Value::as_str).unwrap_or("");
-    let lifecycle = is_subagent_lifecycle(kind);
+    let lifecycle = !matches!(kind, "agent_message_chunk" | "agent_thought_chunk") && is_subagent_lifecycle(kind);
     let start = lifecycle && ["spawn", "start", "backgrounded"].iter().any(|part| kind.to_ascii_lowercase().contains(part));
     let parent_id = shared.session_id.lock().map(|id| id.clone()).unwrap_or_default();
     let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
     let foreign = !parent_id.is_empty() && !session_id.is_empty() && session_id != parent_id;
-    let explicit_ids = ["childSessionId", "agentId", "taskId", "subagentId"]
-        .iter().filter_map(|key| update.get(*key).and_then(Value::as_str))
-        .filter(|id| !id.is_empty() && *id != parent_id && !id.chars().all(|ch| ch.is_ascii_digit()))
-        .collect::<Vec<_>>();
+    let explicit_ids = if start {
+        ["childSessionId", "agentId", "taskId", "subagentId"]
+            .iter().filter_map(|key| update.get(*key).and_then(Value::as_str))
+            .filter(|id| !id.is_empty() && *id != parent_id && !id.chars().all(|ch| ch.is_ascii_digit()))
+            .collect::<Vec<_>>()
+    } else { Vec::new() };
     if foreign {
         let known = shared.child_session_ids.lock().map(|ids| ids.contains(session_id)).unwrap_or(false);
         if !known && !(start && explicit_ids.contains(&session_id)) { return; }
@@ -1037,6 +1204,15 @@ fn on_notification(shared: &Shared, method: &str, params: &Value) {
     }
     if foreign && !lifecycle {
         let _ = shared.tx.send(LiveEvent::ChildStream { child_id: session_id.to_string(), update: update.clone() });
+        return;
+    }
+    if kind == "model_changed" {
+        if let Some(model) = update["model_id"].as_str().or_else(|| update["modelId"].as_str()) {
+            let size = update["context_window_selection"].as_u64().or_else(|| update["contextWindowSelection"].as_u64());
+            if let Ok(mut w) = shared.windows.lock() {
+                w.selected = size.filter(|&n| n > 0).map(|n| (model.to_string(), n));
+            }
+        }
         return;
     }
     if kind == "config_option_update" {
@@ -1056,7 +1232,15 @@ fn on_notification(shared: &Shared, method: &str, params: &Value) {
         let _ = shared.tx.send(LiveEvent::Commands(crate::slash::runtime_commands(&update["availableCommands"])));
         return;
     }
-    if shared.hydrate.load(Ordering::SeqCst) { return; }
+    if shared.hydrate.load(Ordering::SeqCst) {
+        // Reducing a window can compact an already loaded chat before its first prompt.
+        if !parent_id.is_empty() && kind.starts_with("auto_compact_") {
+            if let Some(event) = Compaction::from_update(kind, update) {
+                let _ = shared.tx.send(LiveEvent::Compacting(event));
+            }
+        }
+        return;
+    }
     let (settled, activity) = if let Ok(mut tracker) = shared.prompt_tracker.lock() {
         let prompt_id = update.get("prompt_id").or_else(|| update.get("promptId"))
             .or_else(|| params.pointer("/_meta/promptId"))
@@ -1081,7 +1265,7 @@ fn on_notification(shared: &Shared, method: &str, params: &Value) {
         } else { LiveEvent::BackgroundActivity { busy } };
         let _ = shared.tx.send(event);
     }
-    emit_update(shared, update);
+    emit_update(shared, kind, update);
     if let Some((id, result)) = settled {
         let sender = shared.pending.lock().ok().and_then(|mut pending| pending.remove(&id));
         if let Some(sender) = sender {
@@ -1102,19 +1286,29 @@ fn is_subagent_lifecycle(kind: &str) -> bool {
         || kind == "taskbackgrounded" || kind == "taskcompleted"
 }
 
-fn emit_update(shared: &Shared, update: &Value) {
+// Only this exact envelope is guaranteed to have no usage, compaction or
+// media payload. Extended chunks still pass through the general decoder.
+fn plain_text_chunk(update: &Value) -> Option<&str> {
+    let content = update.get("content")?;
+    if update.as_object()?.len() != 2 || content.as_object()?.len() != 2 || content["type"] != "text" {
+        return None;
+    }
+    content["text"].as_str()
+}
+
+fn emit_update(shared: &Shared, kind: &str, update: &Value) {
+    if matches!(kind, "agent_message_chunk" | "agent_thought_chunk") {
+        if let Some(text) = plain_text_chunk(update) {
+            if !text.is_empty() {
+                let chunk = if kind == "agent_message_chunk" { LiveEvent::Assistant } else { LiveEvent::Thought };
+                let _ = shared.tx.send(chunk(text.to_owned()));
+            }
+            return;
+        }
+    }
     emit_usage(shared, update);
-    let kind = update
-        .get("sessionUpdate")
-        .or_else(|| update.get("type"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let compact = ["sessionUpdate", "type", "title", "kind", "message", "detail"]
-        .iter().filter_map(|key| update[*key].as_str()).any(crate::tools::looks_like_compact);
-    if compact {
-        let status = update["status"].as_str().unwrap_or(kind);
-        let finished = crate::tools::is_terminal_tool_status(status) || status.ends_with("_completed");
-        let _ = shared.tx.send(LiveEvent::Compacting(!finished));
+    if let Some(event) = Compaction::from_update(kind, update) {
+        let _ = shared.tx.send(LiveEvent::Compacting(event));
     }
     match kind {
         "agent_message_chunk" => {
@@ -1799,6 +1993,17 @@ mod tests {
     }
 
     #[test]
+    fn only_plain_text_chunks_skip_extended_decoding() {
+        let mut update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"你好"}});
+        assert_eq!(super::plain_text_chunk(&update), Some("你好"));
+        update["usage"] = json!({"outputTokens":2});
+        assert!(super::plain_text_chunk(&update).is_none());
+        update.as_object_mut().unwrap().remove("usage");
+        update["content"]["resource"] = json!({"mimeType":"image/png"});
+        assert!(super::plain_text_chunk(&update).is_none());
+    }
+
+    #[test]
     fn safe_mode_shows_the_cli_choices_instead_of_approving_automatically() {
         let (tx, rx) = mpsc::channel();
         let shared = Shared {
@@ -1807,9 +2012,10 @@ mod tests {
             session_id: Mutex::new("s".into()), child_session_ids: Mutex::new(std::collections::HashSet::new()), cwd: std::path::PathBuf::new(),
             extra_roots: Vec::new(), authorized_roots: Vec::new(), read_grants: Mutex::new(HashSet::new()),
             model: Mutex::new(String::new()), effort: Mutex::new(String::new()),
+            windows: Default::default(),
             effort_options: Default::default(),
             configuration: Mutex::new(()), desired_configuration: Mutex::new(None), configuration_generation: AtomicU64::new(0),
-            hydrate: AtomicBool::new(false), access_mode: AccessMode::Safe, proxy: None, tx,
+            hydrate: AtomicBool::new(false), access_mode: AccessMode::Safe, proxy: None, tx: super::LiveSender::new(tx, None),
             terminals: Mutex::new(HashMap::new()), host_approvals: Mutex::new(HashMap::new()),
             stopping: AtomicBool::new(false), next_term: AtomicU64::new(1),
         };
@@ -1857,9 +2063,10 @@ mod tests {
             session_id: Mutex::new("s".into()), child_session_ids: Mutex::new(HashSet::new()),
             authorized_roots: vec![cwd.clone()], read_grants: Mutex::new(HashSet::new()), cwd,
             extra_roots: Vec::new(), model: Mutex::new(String::new()), effort: Mutex::new(String::new()),
+            windows: Default::default(),
             effort_options: Default::default(),
             configuration: Mutex::new(()), desired_configuration: Mutex::new(None), configuration_generation: AtomicU64::new(0),
-            hydrate: AtomicBool::new(false), access_mode: AccessMode::Balanced, proxy: None, tx,
+            hydrate: AtomicBool::new(false), access_mode: AccessMode::Balanced, proxy: None, tx: super::LiveSender::new(tx, None),
             terminals: Mutex::new(HashMap::new()), host_approvals: Mutex::new(HashMap::new()),
             stopping: AtomicBool::new(false), next_term: AtomicU64::new(1),
         });
@@ -1917,8 +2124,25 @@ mod tests {
             if (request.method === 'session/load') {
               fs.appendFileSync(log, JSON.stringify({ load: request.params._meta, requestCwd: request.params.cwd }) + '\n');
               process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { models: {
-                currentModelId: model, availableModels: [{ modelId: 'grok-4.7-build-fast', name: 'Grok 4.7 build fast' }]
+                currentModelId: model, availableModels: [{ modelId: 'fixture-model-fast', name: 'Fixture Fast', _meta: { totalContextTokens: 500000 } }]
               } } }) + '\n');
+              return;
+            }
+            const notify = update => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '_x.ai/session_notification',
+              params: { sessionId: 's', update } }) + '\n');
+            if (request.method === 'session/set_model') {
+              const size = request.params._meta?.contextWindow;
+              if (request.params.modelId !== model || ![256000, 500000].includes(size)) {
+                reply({ error: { code: -32602, message: 'Invalid context window' } });
+                return;
+              }
+              notify({ sessionUpdate: 'model_changed', model_id: model, context_window_selection: size });
+              reply({ result: {} });
+              return;
+            }
+            if (request.method === '_x.ai/compact_conversation') {
+              notify({ sessionUpdate: 'auto_compact_completed', tokens_before: 230400, tokens_after: 82133 });
+              reply({ result: {} });
               return;
             }
             if (request.method === 'session/set_config_option') {
@@ -1949,6 +2173,10 @@ mod tests {
             }
             if (request.method === 'session/prompt') {
               const test = request.params.prompt[0]?.text;
+              if (test === '/compact') {
+                reply({ error: { code: -32602, message: 'Compact should use a dedicated RPC' } });
+                return;
+              }
               if (test === 'reject-event' || test === 'reject-rpc') {
                 const error = { code: -32603, message: 'Internal error', data: { http_status: 403 } };
                 const sendUpdate = update => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '_x.ai/session/update', params: { sessionId: 's', update } }) + '\n');
@@ -1965,7 +2193,7 @@ mod tests {
               if (request.params.prompt.length) {
                 fs.writeFileSync('fixture-relative-output.txt', request.params.prompt[0].text, 'utf8');
               }
-              if (model !== 'grok-4.7-build-fast' || effort !== 'xhigh') {
+              if (model !== 'fixture-model-fast' || effort !== 'xhigh') {
                 reply({ error: { code: -32602, message: 'Prompt received before configuration' } });
                 return;
               }
@@ -1986,18 +2214,22 @@ mod tests {
         std::fs::write(&script, js).unwrap();
         std::fs::write(&cmd, "@echo off\r\nnode \"%~dp0fake-grok.js\"\r\n").unwrap();
         let (tx, event_rx) = mpsc::channel();
+        let (wake, ready) = smol::channel::bounded(1);
+        let tx = super::LiveSender::new(tx, Some(wake));
         let cwd = dir.join("项目 工作目录");
         std::fs::create_dir(&cwd).unwrap();
         let proxy = Some("http://127.0.0.1:7890");
-        super::connect_session(&cmd, &cwd, "s", AccessMode::Balanced, &[], proxy, tx.clone(), Default::default());
+        super::connect_session(&cmd, &cwd, "s", 0, AccessMode::Balanced, &[], proxy, tx.clone(), Default::default());
         let wait = std::time::Duration::from_secs(5);
         let LiveEvent::Ready(agent) = event_rx.recv_timeout(wait).unwrap() else { panic!("agent was not started"); };
         assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::Models { current, available }
-            if current == "fixture-model" && available == [("grok-4.7-build-fast".into(), "Grok 4.7 build fast".into())]));
+            if current == "fixture-model" && available == [("fixture-model-fast".into(), "Fixture Fast".into(), Some(500000))]));
         assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::SessionConnected(Ok(()))));
-        let model = "grok-4.7-build-fast";
-        let stale = agent.stage_configuration(model.into(), "low".into());
-        let latest = agent.stage_configuration(model.into(), "xhigh".into());
+        assert_eq!(ready.len(), 1);
+        ready.try_recv().unwrap();
+        let model = "fixture-model-fast";
+        let stale = agent.stage_configuration(model.into(), "low".into(), 256000);
+        let latest = agent.stage_configuration(model.into(), "xhigh".into(), 0);
         assert!(!agent.apply_configuration(stale).unwrap());
         let prompt_agent = agent.clone();
         let cli = cmd.clone();
@@ -2011,7 +2243,7 @@ mod tests {
         let output = cwd.join("fixture-relative-output.txt");
         let run_cwd = cwd.clone();
         let worker = std::thread::spawn(move || {
-            super::send_turn(Some(prompt_agent), &cli, &run_cwd, "s", &text, &[], &[], model, "xhigh",
+            super::send_turn(Some(prompt_agent), &cli, &run_cwd, "s", &text, &[], &[], model, "xhigh", 0,
                 AccessMode::Balanced, &[], proxy, tx, Default::default());
         });
         assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::Ready(_)));
@@ -2027,6 +2259,7 @@ mod tests {
             assert_eq!(usage.total, Some(15.)); assert_eq!(usage.used, None); assert_eq!(usage.model, model);
         }
         assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::TurnFinished));
+        assert_eq!(ready.len(), 1);
         worker.join().unwrap();
         assert!(agent.apply_configuration(latest).unwrap());
         let requests: Vec<serde_json::Value> = std::fs::read_to_string(&log).unwrap().lines()
@@ -2043,10 +2276,30 @@ mod tests {
         assert!(prompt.contains(&format!("Working directory selected by the user for this conversation: {}", cwd.display())));
         assert!(prompt.contains("helper scripts, scratch files and generated task files placed in this working directory"));
         assert_eq!(crate::history::clean_user_text(&prompt), "检查目录");
+        agent.publish_models(&json!({ "models": { "currentModelId": model, "availableModels": [{
+            "modelId": model, "_meta": { "totalContextTokens": 256000, "contextWindows": [256000, 500000] }
+        }] } }));
+        assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::Models { available, .. }
+            if available[0].2 == Some(500000)));
+        for (cap, expected) in [(0, 500000), (256000, 256000)] {
+            let staged = agent.stage_configuration(model.into(), "xhigh".into(), cap);
+            assert!(agent.apply_configuration(staged).unwrap());
+            assert_eq!(agent.selected_window(model), Some(expected));
+            assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::ContextWindow { size, .. } if size == expected));
+        }
+        assert_eq!(agent.prompt("/compact", &[], &[]).unwrap(), "end_turn");
+        assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::PromptDispatch));
+        assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::Compacting(
+            super::Compaction::Completed { before: Some(230400), after: Some(82133) })));
+        assert_eq!(super::Compaction::from_update("auto_compact_started", &json!({"tokens_used":230400, "context_window":256000})),
+            Some(super::Compaction::Started { used: Some(230400), window: Some(256000) }));
+        assert_eq!(super::Compaction::from_update("auto_compact_failed", &json!({"error":"offline"})),
+            Some(super::Compaction::Failed("offline".into())));
+        assert_eq!(super::Compaction::from_update("auto_compact_cancelled", &json!({})), Some(super::Compaction::Cancelled));
         for test in ["reject-event", "reject-rpc"] {
             let (failure_tx, failure_rx) = mpsc::channel();
-            super::send_turn(Some(agent.clone()), &cmd, &cwd, "s", test, &[], &[], model, "xhigh",
-                AccessMode::Balanced, &[], proxy, failure_tx, Default::default());
+            super::send_turn(Some(agent.clone()), &cmd, &cwd, "s", test, &[], &[], model, "xhigh", 0,
+                AccessMode::Balanced, &[], proxy, super::LiveSender::new(failure_tx, None), Default::default());
             assert!(matches!(failure_rx.recv_timeout(wait).unwrap(), LiveEvent::Ready(_)));
             assert!(matches!(failure_rx.recv_timeout(wait).unwrap(), LiveEvent::Failed(message) if message == super::SERVICE_FORBIDDEN));
             assert!(failure_rx.try_recv().is_err());

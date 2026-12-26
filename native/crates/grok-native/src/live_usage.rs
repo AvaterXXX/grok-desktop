@@ -117,6 +117,7 @@ impl ContextUsage {
 
 /// Context cap the user can select for a session.
 pub const CONTEXT_CAP_256K: u64 = 256_000;
+pub const CONTEXT_WINDOW_500K: u64 = 500_000;
 /// Compact once measured usage reaches this size, while the prompt is still under the selected cap.
 pub const CONTEXT_CAP_256K_COMPACT_AT: f64 = 230_400.;
 

@@ -1,6 +1,6 @@
 {
   "name": "grok-desktop",
-  "version": "0.2.48",
+  "version": "0.2.53",
   "description": "A real desktop app for the official Grok CLI: multi-session, live speed, cache-hit and cost readouts, local-only.",
   "main": "main.js",
   "author": {

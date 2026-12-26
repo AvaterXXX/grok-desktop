@@ -9,8 +9,9 @@ impl Shell {
         let Some(agent) = run.agent.clone() else { return; };
         run.config_generation = run.config_generation.wrapping_add(1);
         let generation = run.config_generation;
-        let staged = agent.stage_configuration(session.model, session.effort);
-        self.status = Notice::Key("run.applyModel");
+        let cap = run.context_ui.pending.map(crate::live_usage::normalize_context_cap).unwrap_or(session.context_cap);
+        let staged = agent.stage_configuration(session.model, session.effort, cap);
+        if run.context_ui.pending.is_none() { self.status = Notice::Key("run.applyModel"); }
         let tx = self.startup_tx.clone();
         std::thread::spawn(move || {
             let result = agent.apply_configuration(staged);
@@ -22,14 +23,31 @@ impl Shell {
         if self.runs.get(&session.id).is_some_and(|run| run.sending()) { return; }
         let chars = self.lines.iter().map(|line| line.body.encode_utf16().count()).sum();
         let id = session.id.clone();
-        let context = crate::live_usage::ContextUsage::from_session(&session.dir, &session.model, chars, None);
-        self.runs.entry(id.clone()).or_insert_with(SessionRun::new).context_usage = context;
+        let mut context = crate::live_usage::ContextUsage::from_session(&session.dir, &session.model, chars, None);
+        let run = self.runs.entry(id.clone()).or_insert_with(SessionRun::new);
+        if run.context_ui.pending.is_some() { return; }
+        if let Some(size) = run.agent.as_ref().and_then(|a| a.selected_window(&session.model)) {
+            // signals.json describes the last turn, which can predate a window switch.
+            context.size = Some(size as f64);
+            context.runtime_size = true;
+            if !run.context_usage.estimated && run.context_usage.model == session.model {
+                context.used = run.context_usage.used;
+                context.estimated = false;
+            }
+        }
+        run.context_usage = context;
         self.sync_auto_compact_latch(&id);
     }
     pub(super) fn apply_usage(&mut self, id: &str, mut usage: crate::live_usage::Measurement, cx: &mut Context<Self>) {
         let Some(session) = self.sessions.iter().find(|session| session.id == id) else { return; };
         if usage.model.is_empty() { usage.model = session.model.clone(); }
         let run = self.runs.entry(id.into()).or_insert_with(SessionRun::new);
+        // Reports in flight during a switch may still describe the previous turn.
+        if run.context_ui.pending.is_some() {
+            usage.size = None;
+        } else if let Some(size) = run.agent.as_ref().and_then(|a| a.selected_window(&session.model)) {
+            usage.size = Some(size as f64);
+        }
         run.context_usage.apply(&usage, &session.model, None);
         let delta = run.turn_usage.delta(&usage);
         if delta.tokens > 0. || delta.cache > 0. {
@@ -64,7 +82,7 @@ impl Shell {
         }
         if !context.runtime_size {
             context.size = self.models.iter().find(|model| model.id == session.model)
-                .and_then(|model| model.context_size).or(context.size);
+                .and_then(|model| model.max_context.map(|size| size as f64).or(model.context_size)).or(context.size);
         }
         if session.context_cap > 0 {
             let cap = session.context_cap as f64;
@@ -75,7 +93,7 @@ impl Shell {
     fn context_description(&self, context: &crate::live_usage::ContextUsage) -> String {
         let estimate = if context.estimated && context.used > 0. { if self.zh() { "约 " } else { "~" } } else { "" };
         let size = context.size.map(usage::format_tokens).unwrap_or_else(|| if self.zh() { "容量待获取" } else { "Capacity unknown" }.into());
-        let pct = context.size.filter(|size| *size > 0.).map(|size| format!(" · {:.0}%", context.used / size * 100.)).unwrap_or_default();
+        let pct = context.size.filter(|size| *size > 0.).map(|size| format!(" · {:.1}%", context.used / size * 100.)).unwrap_or_default();
         format!("{} {estimate}{} / {size}{pct}", if self.zh() { "上下文" } else { "Context" }, usage::format_tokens(context.used))
     }
     pub(super) fn context_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -83,15 +101,15 @@ impl Shell {
         let p = self.paint(); let context = self.current_context();
         let pct = context.size.filter(|size| *size > 0.).map(|size| (context.used / size).clamp(0., 1.)).unwrap_or(0.);
         let color = if pct >= 0.9 { p.err } else if pct >= 0.75 { p.warn } else { p.muted };
-        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="none" stroke="#{:06x}" stroke-width="2"/><circle cx="10" cy="10" r="7" fill="none" stroke="#{color:06x}" stroke-width="2" stroke-dasharray="43.98" stroke-dashoffset="{}" transform="rotate(-90 10 10)"/></svg>"##, p.line, 43.98 * (1. - pct));
-        let icon = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.into_bytes()));
-        let source = if session.context_cap > 0 { self.t("picker.autoCompact") }
+        let pending = self.runs.get(&session.id).and_then(|run| run.context_ui.pending);
+        let source = if let Some(window) = pending { self.t("context.switching").replace("{size}", &format!("{}K", window / 1000)) }
+            else if session.context_cap > 0 { self.t("picker.autoCompact") }
             else if context.runtime_size { if self.zh() { "当前会话容量" } else { "Current session capacity" }.into() }
             else { if self.zh() { "模型容量参考" } else { "Model capacity reference" }.into() };
         let tip = format!("{} · {source} · {}", self.context_description(&context), if self.zh() { "点击查看 /context" } else { "Click to view /context" });
         Some(div().id("ctx-chip").debug_selector(|| "ctx-chip".into()).size(px(24.)).flex_shrink_0()
             .flex().items_center().justify_center().cursor_pointer().rounded_full().hover(|s| s.bg(rgb(p.hover)))
-            .child(img(icon).size(px(16.))).tooltip(move |_, cx| cx.new(|_| library_pages::PathTooltip(tip.clone())).into())
+            .child(self.context_ring(session, pct as f32, color)).tooltip(move |_, cx| cx.new(|_| library_pages::PathTooltip(tip.clone())).into())
             .on_click(cx.listener(|shell, _, _, cx| { shell.handle_local_command("/context", cx); })).into_any_element())
     }
 
@@ -125,6 +143,15 @@ impl Shell {
         let mut parts = command.splitn(2, char::is_whitespace);
         let command = parts.next().unwrap_or("").to_ascii_lowercase(); let args = parts.next().unwrap_or("").trim();
         match command.as_str() {
+            "context-window" => {
+                match args.to_ascii_lowercase().as_str() {
+                    "256k" | "256000" if self.model_enabled() => self.write_context_cap(crate::live_usage::CONTEXT_CAP_256K, cx),
+                    "500k" | "500000" if self.model_enabled() => self.write_context_cap(0, cx),
+                    _ => self.pop = Some(ComposerPop::Model),
+                }
+                cx.notify();
+                return true;
+            }
             "settings" | "desktop" | "privacy" | "mcps" => {
                 if command == "privacy" { self.settings_panel = SettingsPanel::Privacy; }
                 if command == "mcps" { self.settings_panel = SettingsPanel::Mcp; }

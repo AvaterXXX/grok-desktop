@@ -1,5 +1,5 @@
 //! Port of `src/model-info.js`.
-//! Official rates verified 2026-10-02. Fast is a Build speed tier.
+//! Grok 4.7 Build and public API long-context thresholds checked 2026-12-23.
 
 use serde_json::Value;
 
@@ -158,7 +158,12 @@ pub fn api_rates_for_model(id: &str, prompt_tokens: f64) -> Option<ApiRates> {
     } else {
         0.0
     };
-    let long_context = checked > 200_000.0;
+    // Build additional usage and direct API calls have different thresholds.
+    // https://docs.grok.com/build/agents-window/models-and-pricing
+    // https://docs.grok.com/developers/models/grok-4.7
+    let build_47 = name == "grok-4.7-fast" || (name == "grok-4.7"
+        && id.split(['-', '_', ' ', '.', '?']).any(|part| part.eq_ignore_ascii_case("build")));
+    let long_context = checked > if build_47 { 256_000.0 } else { 200_000.0 };
     let multiplier = if long_context {
         if name == "grok-4.7-fast" { 1.5 } else { 2.0 }
     } else {
@@ -231,10 +236,12 @@ mod tests {
             long_context: false,
         };
         assert_eq!(api_rates_for_model("grok-4.7-build", 0.0), Some(ordinary.clone()));
-        assert_eq!(api_rates_for_model("grok-4.7-build", 200_000.0), Some(ordinary));
-        assert_eq!(api_rates_for_model("grok-4.7-build-fast", 200_000.0), Some(fast));
+        assert_eq!(api_rates_for_model("grok-4.7", 200_000.0), Some(ordinary.clone()));
+        assert!(api_rates_for_model("grok-4.7", 200_001.0).unwrap().long_context);
+        assert_eq!(api_rates_for_model("grok-4.7-build", 256_000.0), Some(ordinary));
+        assert_eq!(api_rates_for_model("grok-4.7-build-fast", 256_000.0), Some(fast));
         assert_eq!(
-            api_rates_for_model("grok-4.7-build", 200_001.0),
+            api_rates_for_model("grok-4.7-build", 256_001.0),
             Some(ApiRates {
                 name: "grok-4.7".into(),
                 input: 4.0,
@@ -244,7 +251,7 @@ mod tests {
             })
         );
         assert_eq!(
-            api_rates_for_model("grok-4.7-build-fast", 200_001.0),
+            api_rates_for_model("grok-4.7-build-fast", 256_001.0),
             Some(ApiRates {
                 name: "grok-4.7-fast".into(),
                 input: 6.0,
@@ -295,7 +302,7 @@ mod tests {
                 Some(&prompt),
             )
             .unwrap(),
-            0.699,
+            0.466,
         );
         near(
             estimate_api_usd("grok-4.7", Some(&json!(1000)), None, Some(&json!(2000)), None, None).unwrap(),

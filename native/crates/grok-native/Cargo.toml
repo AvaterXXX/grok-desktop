@@ -1,6 +1,6 @@
 [package]
 name = "grok-native"
-version = "0.2.48"
+version = "0.2.53"
 edition = "2021"
 publish = false
 description = "Native Grok Desktop using GPUI and DirectX on Windows."
@@ -22,6 +22,7 @@ image = "0.25.1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+smol = "2"
 toml_edit = "0.22.27"
 url = "2"
 

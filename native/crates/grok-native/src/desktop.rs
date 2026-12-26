@@ -366,6 +366,8 @@ pub struct ModelChoice {
     pub id: String,
     pub name: String,
     pub context_size: Option<f64>,
+    /// Largest advertised window. The CLI can start a session with a smaller one.
+    pub max_context: Option<u64>,
     pub efforts: Vec<(String, String)>,
     pub default_effort: String,
 }
@@ -437,6 +439,8 @@ pub fn load_models() -> Vec<ModelChoice> {
             .unwrap_or_default();
         models.push(ModelChoice {
             context_size: crate::model_info::model_context_size(&id, Some(rec.get("info").unwrap_or(rec))),
+            max_context: info.get("context_windows").and_then(Value::as_array).into_iter().flatten()
+                .filter_map(Value::as_u64).filter(|&size| size > 0).max(),
             id,
             name,
             efforts,
@@ -474,7 +478,7 @@ pub fn models_from_cli(output: &str, cached: &[ModelChoice]) -> (Vec<ModelChoice
     }
     if let Some(id) = &default { if !ids.contains(id) { ids.insert(0, id.clone()); } }
     let models = ids.into_iter().map(|id| cached.iter().find(|model| model.id == id).cloned()
-        .unwrap_or_else(|| ModelChoice { name: id.clone(), id, context_size: None, efforts: Vec::new(), default_effort: String::new() })).collect();
+        .unwrap_or_else(|| ModelChoice { name: id.clone(), id, context_size: None, max_context: None, efforts: Vec::new(), default_effort: String::new() })).collect();
     (models, default)
 }
 
@@ -616,10 +620,19 @@ pub fn session_stopped(dir: &std::path::Path) -> bool {
         .and_then(|value| value["stopped"].as_bool()).unwrap_or(false)
 }
 pub fn save_session_stopped(dir: &std::path::Path, stopped: bool) -> Result<(), String> {
-    patch_json(&dir.join("desktop-ui.json"), |obj| {
+    // Sending another message in the same session normally leaves this flag
+    // unchanged. Avoid an atomic file replacement and disk flush on every send.
+    let path = dir.join("desktop-ui.json");
+    let _guard = PATCH_LOCK.lock().map_err(|_| "设置文件锁失败".to_string())?;
+    let mut changed = false;
+    let body = edited_json(&path, |obj| {
+        if obj.get("stopped").and_then(Value::as_bool) == Some(stopped) { return; }
+        changed = true;
         obj.insert("stopped".into(), stopped.into());
         obj.insert("savedAt".into(), chrono::Utc::now().timestamp_millis().into());
-    })
+    })?;
+    if !changed { return Ok(()); }
+    crate::file_store::write_atomic(&path, body.as_bytes()).map_err(|err| err.to_string())
 }
 
 pub fn save_navigation(path: &std::path::Path, active: Option<&str>, tabs: &[String]) -> Result<(), String> {
@@ -858,9 +871,10 @@ pub fn save_session_model(dir: &Path, config_path: &Path, model: &str, effort: &
     })
 }
 
-pub fn save_session_context_cap(dir: &std::path::Path, cap: u64) -> Result<(), String> {
+pub fn save_session_context_cap(dir: &std::path::Path, cap: u64, window: Option<u64>) -> Result<(), String> {
     let cap = crate::live_usage::normalize_context_cap(cap);
     patch_json(&dir.join("summary.json"), |obj| {
+        if let Some(size) = window { obj.insert("context_window".into(), Value::from(size)); }
         if cap == 0 { obj.remove("context_cap"); }
         else { obj.insert("context_cap".into(), Value::from(cap)); }
     })
@@ -1035,13 +1049,14 @@ mod tests {
 
     #[test]
     fn settings_model_list_keeps_cached_reasoning_and_default() {
-        let cache = vec![ModelChoice { id: "grok-test".into(), name: "Test".into(), context_size: Some(256000.),
+        let cache = vec![ModelChoice { id: "grok-test".into(), name: "Test".into(), context_size: Some(256000.), max_context: Some(500000),
             efforts: vec![("high".into(), "High".into())], default_effort: "high".into() }];
         let (models, default) = models_from_cli("\u{1b}[32mDefault model: grok-test\u{1b}[0m\n - grok-test\n • custom-model\n", &cache);
         assert_eq!(default.as_deref(), Some("grok-test"));
         assert_eq!(models.len(), 2);
         assert_eq!(models[0].default_effort, "high");
         assert_eq!(models[0].context_size, Some(256000.));
+        assert_eq!(models[0].max_context, Some(500000));
         assert_eq!(models[1].id, "custom-model");
     }
 
@@ -1145,6 +1160,17 @@ mod tests {
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["version"], 7);
         assert_eq!(value["pendingUserMessages"][0]["text"], "keep");
+        save_session_stopped(&dir, true).unwrap();
+        assert!(session_stopped(&dir));
+        save_session_stopped(&dir, false).unwrap();
+        assert!(!session_stopped(&dir));
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        state["savedAt"] = 42.into();
+        let unchanged = serde_json::to_vec(&state).unwrap();
+        std::fs::write(&path, &unchanged).unwrap();
+        save_session_stopped(&dir, false).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), unchanged);
+        assert_eq!(load_session_draft(&dir).unwrap(), "多行\n草稿");
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
