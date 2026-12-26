@@ -293,8 +293,10 @@
       "chat.context": "上下文",
       "picker.contextLimit": "模型上限 {limit}",
       "picker.runtimeContext": "CLI 回报的当前会话容量为 {size}。",
-      "picker.buildLongRate": "Grok Build 套餐外计费时，单次输入超过 256K 才按标准费率的 2 倍计算。",
-      "picker.buildLongRateFast": "Grok Build 套餐外计费时，快速模式为标准费率的 2 倍，单次输入超过 256K 时为 3 倍。",
+      "picker.buildLongRate":
+        "Grok Build 套餐外计费时，单次输入超过 256K 才按标准费率的 2 倍计算。",
+      "picker.buildLongRateFast":
+        "Grok Build 套餐外计费时，快速模式为标准费率的 2 倍，单次输入超过 256K 时为 3 倍。",
       "chat.context256k": "256K",
       "chat.context256kOn": "已选择 256K。快到 256K 时会自动压缩。",
       "context.switching": "正在切换到 {size} 上下文…",
@@ -1114,8 +1116,10 @@
       "chat.context": "Context",
       "picker.contextLimit": "Model limit {limit}",
       "picker.runtimeContext": "The CLI reports a {size} window for this chat.",
-      "picker.buildLongRate": "For paid extra usage, Grok Build charges 2× the standard rate above 256K input tokens per request.",
-      "picker.buildLongRateFast": "For paid extra usage, Grok Build Fast costs 2× the standard rate, rising to 3× above 256K input tokens per request.",
+      "picker.buildLongRate":
+        "For paid extra usage, Grok Build charges 2× the standard rate above 256K input tokens per request.",
+      "picker.buildLongRateFast":
+        "For paid extra usage, Grok Build Fast costs 2× the standard rate, rising to 3× above 256K input tokens per request.",
       "chat.context256k": "256K",
       "chat.context256kOn": "256K selected. The chat compacts automatically as it nears 256K.",
       "context.switching": "Switching to a {size} window…",
@@ -1142,7 +1146,8 @@
       "picker.fastOff": "Switch back to the standard model.",
       "picker.fastUnavailable": "This model has no available Fast variant.",
       "picker.toDefault": "Switch this chat to a {limit} window. The CLI confirms the active size.",
-      "picker.to256k": "Try auto-compaction at 230,400 measured tokens. A single input can still exceed 256K.",
+      "picker.to256k":
+        "Try auto-compaction at 230,400 measured tokens. A single input can still exceed 256K.",
       "picker.planTip": "Plan mode is on. Click × to exit.",
       "picker.exit": "Exit plan mode",
       "picker.remove": "Remove command and keep the message",
@@ -1696,8 +1701,10 @@
       "settings.collapseThinkingDesc": "開啟後，點選聊天中的思考標題可展開內容",
       "picker.contextLimit": "模型上限 {limit}",
       "picker.runtimeContext": "CLI 回報的目前對話容量為 {size}。",
-      "picker.buildLongRate": "Grok Build 超出方案額度後，單次輸入超過 256K 才按標準費率的 2 倍計費。",
-      "picker.buildLongRateFast": "Grok Build 超出方案額度後，快速模式為標準費率的 2 倍，單次輸入超過 256K 時為 3 倍。",
+      "picker.buildLongRate":
+        "Grok Build 超出方案額度後，單次輸入超過 256K 才按標準費率的 2 倍計費。",
+      "picker.buildLongRateFast":
+        "Grok Build 超出方案額度後，快速模式為標準費率的 2 倍，單次輸入超過 256K 時為 3 倍。",
       "chat.context256kOn": "已選擇 256K。快到 256K 時會自動壓縮。",
       "context.switching": "正在切換至 {size} 上下文…",
       "context.applied": "已切換至 {size} 上下文",
