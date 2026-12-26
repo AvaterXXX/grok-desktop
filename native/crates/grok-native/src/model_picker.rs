@@ -1,7 +1,7 @@
 //! One composer menu for the model and its supported reasoning and context choices.
 use super::*;
 use crate::desktop::ModelChoice;
-use crate::live_usage::CONTEXT_CAP_256K;
+use crate::live_usage::{CONTEXT_CAP_256K, CONTEXT_WINDOW_500K};
 use gpui::{Animation, AnimationExt};
 use std::time::{Duration, Instant};
 
@@ -332,9 +332,9 @@ impl Shell {
         for short in [true, false] {
             let active = short == capped;
             if !paired && !active { continue; }
-            // A zero cap selects the larger window on models that offer both sizes.
             let choose_short = if paired { short } else { !capped };
-            let pick = Pick::Context(if choose_short { CONTEXT_CAP_256K } else { 0 });
+            let pick = Pick::Context(if choose_short { CONTEXT_CAP_256K }
+                else if capacity == Some(CONTEXT_WINDOW_500K) { CONTEXT_WINDOW_500K } else { 0 });
             let id = pick.control_id();
             let label = if short { self.t("chat.context256k") } else { limit.clone() };
             let mut tip = format!("{} · {label}\n{}", self.t("chat.context"),
@@ -648,7 +648,7 @@ mod tests {
         let config = dir.join("config.toml");
         let original = "[models]\ndefault = 'grok-4.6'\n";
         std::fs::write(&config, original).unwrap();
-        std::fs::write(&summary, r#"{"current_model_id":"grok-4.7-build-fast","reasoning_effort":"xhigh","context_cap":256000,"keep":true}"#).unwrap();
+        std::fs::write(&summary, r#"{"current_model_id":"grok-4.7-build-fast","reasoning_effort":"xhigh","keep":true}"#).unwrap();
         let model = ModelChoice { id: "grok-4.7-build-fast".into(), name: "Grok 4.7 Fast".into(),
             efforts: ["xhigh", "high", "medium", "low"].into_iter().map(|id| (id.into(), pretty_effort(id))).collect(),
             default_effort: "high".into(), context_size: Some(256000.), max_context: Some(500000) };
@@ -673,7 +673,7 @@ mod tests {
             shell.status = Notice::Fields("run.applyFailed", vec![("error", "test".into())]);
             shell.sessions.push(SessionRow {
                 id: "picker".into(), cwd: String::new(), title: "Test".into(), dir: dir.clone(),
-                model: "grok-4.7-build-fast".into(), effort: "xhigh".into(), context_cap: CONTEXT_CAP_256K,
+                model: "grok-4.7-build-fast".into(), effort: "xhigh".into(), context_cap: 0,
                 summary: String::new(), created_at: String::new(), updated_at: String::new(), messages: 1,
             });
             shell.append_stream(Role::User, "Question".into());
@@ -692,7 +692,7 @@ mod tests {
         };
         let check_capacity = |cx: &mut gpui::VisualTestContext, capped: bool| {
             let short = cx.debug_bounds("picker-context-256000").unwrap();
-            let full = cx.debug_bounds("picker-context-0").unwrap();
+            let full = cx.debug_bounds("picker-context-500000").unwrap();
             let mark = cx.debug_bounds("picker-context-selected").unwrap();
             assert!(cx.debug_bounds("picker-models").unwrap().right() <= short.left() && short.right() <= full.left());
             assert!((short.center().y - full.center().y).abs() <= px(1.));
@@ -730,7 +730,7 @@ mod tests {
                 "{theme:?}: {name:?} {level:?}");
             assert!(cx.debug_bounds("picker-model-grok-4.5").is_none());
             check_capacity(cx, true);
-            for id in ["picker-fast", "picker-models", "picker-effort-xhigh", "picker-context-256000", "picker-context-0"] {
+            for id in ["picker-fast", "picker-models", "picker-effort-xhigh", "picker-context-256000", "picker-context-500000"] {
                 let item = cx.debug_bounds(id).unwrap();
                 assert!(item.size.height >= px(24.5) && item.left() >= menu.left() && item.right() <= menu.right()
                     && item.bottom() <= menu.bottom(), "{theme:?} {id}: {item:?} in {menu:?}");
@@ -758,13 +758,19 @@ mod tests {
             assert!(cx.debug_bounds("model-menu").is_none());
         }
         click(cx, "composer-model");
-        cx.update(|_, app| shell.update(app, |shell, _| {
+        cx.update(|_, app| shell.update(app, |shell, cx| {
+            assert_eq!(shell.current_context().size, Some(256000.));
+            assert_eq!(shell.compact_cap("picker"), CONTEXT_CAP_256K);
+            shell.apply_session_live("picker", LiveEvent::ContextWindow {
+                model: "grok-4.7-build-fast".into(), size: 500000,
+            }, cx);
+            assert_eq!(shell.active().unwrap().context_cap, 0, "a runtime report is not a user choice");
             let run = shell.runs.entry("picker".into()).or_insert_with(SessionRun::new);
             run.context_usage = crate::live_usage::ContextUsage {
                 model: "grok-4.7-build-fast".into(), used: 82133., size: Some(256000.), runtime_size: true, estimated: false,
             };
         }));
-        click(cx, "picker-context-0");
+        click(cx, "picker-context-500000");
         check_capacity(cx, false);
         assert!(!std::fs::read_to_string(&summary).unwrap().contains("context_cap"));
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&summary).unwrap()).unwrap()["context_window"], 500000);
@@ -773,6 +779,7 @@ mod tests {
         cx.update(|_, app| {
             let shell = shell.read(app);
             let id = &shell.active().unwrap().model;
+            assert_eq!(shell.compact_cap("picker"), CONTEXT_WINDOW_500K);
             assert_eq!(model_limit(id, shell.models.iter().find(|m| &m.id == id)).map(window_label).as_deref(), Some("500K"));
             assert_eq!(shell.current_context().size, Some(500000.));
             assert_eq!(shell.current_context().used, 82133.);

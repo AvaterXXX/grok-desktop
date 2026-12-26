@@ -79,25 +79,34 @@ impl SessionRun {
 }
 
 impl Shell {
+    pub(super) fn session_context_cap(&self, session: &SessionRow) -> u64 {
+        if session.context_cap != 0 { return session.context_cap; }
+        // A fixed-window model keeps its own capacity. Before ACP connects,
+        // use the same cached capabilities as the configuration request.
+        let paired = self.runs.get(&session.id).filter(|run| !run.opening_agent).and_then(|run| run.agent.as_ref())
+            .map(|agent| agent.supports_window_switch(&session.model))
+            .unwrap_or_else(|| self.models.iter().any(|m| m.id == session.model && m.supports_context_switch()));
+        if paired { CONTEXT_CAP_256K } else { 0 }
+    }
+
     pub(super) fn picker_context_cap(&self, session: &SessionRow) -> u64 {
         if let Some(run) = self.runs.get(&session.id) {
-            if let Some(size) = run.context_ui.pending { return normalize_context_cap(size); }
+            if let Some(size) = run.context_ui.pending { return size; }
             let usage = &run.context_usage;
             if usage.runtime_size && usage.model == session.model && usage.size == Some(CONTEXT_CAP_256K as f64) {
                 return CONTEXT_CAP_256K;
             }
         }
-        session.context_cap
+        self.session_context_cap(session)
     }
 
     pub(super) fn write_context_cap(&mut self, cap: u64, cx: &mut Context<Self>) {
         let Some(session) = self.active().cloned() else { return };
-        let cap = normalize_context_cap(cap);
-        let target = if cap > 0 { cap } else { CONTEXT_WINDOW_500K };
+        let target = normalize_context_cap(cap);
         let from = fraction(&self.current_context());
         let id = session.id;
         let run = self.runs.entry(id.clone()).or_insert_with(SessionRun::new);
-        if run.agent.as_ref().is_some_and(|agent| agent.supports_window_switch(&session.model)) {
+        if target != 0 && run.agent.as_ref().is_some_and(|agent| agent.supports_window_switch(&session.model)) {
             // Keep the previous window authoritative until the CLI confirms this request.
             run.context_ui.pending = Some(target);
             run.context_ui.notice = None;
@@ -107,14 +116,14 @@ impl Shell {
             run.context_ui.show(Notice::Key("context.unconfirmed"), true);
         } else {
             // An unopened session has no ACP channel yet. Save the choice for its next load.
-            let supported = self.models.iter().any(|m| m.id == session.model && m.max_context == Some(CONTEXT_WINDOW_500K));
-            let offline = run.agent.is_none() && supported;
-            match desktop::save_session_context_cap(&session.dir, cap, offline.then_some(target)) {
+            let supported = self.models.iter().any(|m| m.id == session.model && m.supports_context_switch());
+            let offline = run.agent.is_none() && target != 0 && (supported || session.context_cap == CONTEXT_WINDOW_500K);
+            match desktop::save_session_context_cap(&session.dir, target, offline.then_some(target)) {
                 Ok(()) => {
-                    if let Some(row) = self.sessions.iter_mut().find(|row| row.id == id) { row.context_cap = cap; }
+                    if let Some(row) = self.sessions.iter_mut().find(|row| row.id == id) { row.context_cap = target; }
                     if offline { run.context_usage.runtime_size = false; }
                     run.context_ui.animate(from);
-                    let key = if offline { "context.onConnect" } else if cap > 0 { "chat.context256kOn" } else { "chat.contextDefaultOn" };
+                    let key = if offline { "context.onConnect" } else if target == CONTEXT_CAP_256K { "chat.context256kOn" } else { "chat.contextDefaultOn" };
                     run.context_ui.show(Notice::Key(key), false);
                     self.maybe_auto_compact(&id, cx);
                 }
@@ -128,8 +137,9 @@ impl Shell {
         let Some(run) = self.runs.get_mut(id) else { return };
         if run.context_ui.pending.is_some() { return; }
         if run.agent.as_ref().is_some_and(|agent| agent.selected_window(model) != Some(size)) { return; }
-        if let Some(row) = self.sessions.iter_mut().find(|row| row.id == id && row.model == model) {
-            row.context_cap = normalize_context_cap(size);
+        if self.sessions.iter().any(|row| row.id == id && row.model == model) {
+            // The initial model list can report a provisional 500K size.
+            // Only a successful user switch changes the session preference.
             run.set_window(model, size);
             self.sync_auto_compact_latch(id);
             cx.notify();
@@ -149,10 +159,7 @@ impl Shell {
             if !run.context_ui.compacting() && run.context_ui.notice.is_none() {
                 run.context_ui.show(Notice::Fields("context.applied", vec![("size", format!("{}K", target / 1000))]), false);
             }
-        } else if let Some(size) = confirmed {
-            row.context_cap = normalize_context_cap(size);
-            run.set_window(&row.model, size);
-        }
+        } else if let Some(size) = confirmed { run.set_window(&row.model, size); }
         if result.is_err() || confirmed != Some(target) {
             let reason = result.as_ref().err().cloned().unwrap_or_else(|| self.t("context.unconfirmed"));
             if let Some(run) = self.runs.get_mut(id) {
@@ -247,7 +254,7 @@ impl Shell {
         let pending = ui.and_then(|ui| ui.pending);
         let origin = self.run_clock_origin;
         let p = self.paint();
-        let tint = p.context_colors(pending.unwrap_or(session.context_cap) == CONTEXT_CAP_256K, self.is_dark()).0;
+        let tint = p.context_colors(self.picker_context_cap(session) == CONTEXT_CAP_256K, self.is_dark()).0;
         canvas(|_, _, _| (), move |bounds, _, window, _| {
             // One short ease-out on a confirmed change. Even an empty window gives a small pulse.
             let (amount, t) = animated_fraction(transition, target);

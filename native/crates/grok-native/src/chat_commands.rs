@@ -9,7 +9,7 @@ impl Shell {
         let Some(agent) = run.agent.clone() else { return; };
         run.config_generation = run.config_generation.wrapping_add(1);
         let generation = run.config_generation;
-        let cap = run.context_ui.pending.map(crate::live_usage::normalize_context_cap).unwrap_or(session.context_cap);
+        let cap = run.context_ui.pending.unwrap_or(session.context_cap);
         let staged = agent.stage_configuration(session.model, session.effort, cap);
         if run.context_ui.pending.is_none() { self.status = Notice::Key("run.applyModel"); }
         let tx = self.startup_tx.clone();
@@ -84,8 +84,8 @@ impl Shell {
             context.size = self.models.iter().find(|model| model.id == session.model)
                 .and_then(|model| model.max_context.map(|size| size as f64).or(model.context_size)).or(context.size);
         }
-        if session.context_cap > 0 {
-            let cap = session.context_cap as f64;
+        if self.session_context_cap(session) == crate::live_usage::CONTEXT_CAP_256K {
+            let cap = crate::live_usage::CONTEXT_CAP_256K as f64;
             context.size = Some(context.size.map_or(cap, |size| size.min(cap)));
         }
         context
@@ -103,7 +103,7 @@ impl Shell {
         let color = if pct >= 0.9 { p.err } else if pct >= 0.75 { p.warn } else { p.muted };
         let pending = self.runs.get(&session.id).and_then(|run| run.context_ui.pending);
         let source = if let Some(window) = pending { self.t("context.switching").replace("{size}", &format!("{}K", window / 1000)) }
-            else if session.context_cap > 0 { self.t("picker.autoCompact") }
+            else if self.session_context_cap(session) == crate::live_usage::CONTEXT_CAP_256K { self.t("picker.autoCompact") }
             else if context.runtime_size { if self.zh() { "当前会话容量" } else { "Current session capacity" }.into() }
             else { if self.zh() { "模型容量参考" } else { "Model capacity reference" }.into() };
         let tip = format!("{} · {source} · {}", self.context_description(&context), if self.zh() { "点击查看 /context" } else { "Click to view /context" });
@@ -146,7 +146,7 @@ impl Shell {
             "context-window" => {
                 match args.to_ascii_lowercase().as_str() {
                     "256k" | "256000" if self.model_enabled() => self.write_context_cap(crate::live_usage::CONTEXT_CAP_256K, cx),
-                    "500k" | "500000" if self.model_enabled() => self.write_context_cap(0, cx),
+                    "500k" | "500000" if self.model_enabled() => self.write_context_cap(crate::live_usage::CONTEXT_WINDOW_500K, cx),
                     _ => self.pop = Some(ComposerPop::Model),
                 }
                 cx.notify();

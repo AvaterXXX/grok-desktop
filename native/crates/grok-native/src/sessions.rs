@@ -37,6 +37,7 @@ pub struct SessionRow {
     pub updated_at: String,
     pub model: String,
     pub effort: String,
+    /// Saved per-chat window in tokens, or zero if the chat has no preference.
     pub context_cap: u64,
     #[allow(dead_code)]
     pub messages: u64,
@@ -239,12 +240,13 @@ fn row_from_summary_data(file: &Path, data: &Value) -> Option<SessionRow> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    // Modern CLI versions persist the chosen window in the session summary.
-    // Older desktop versions stored only a local early-compaction threshold.
+    // CLI summaries store actual window sizes. The old desktop-only cap
+    // represented early compaction at 256K, never an opt-in to 500K.
     let context_cap = data.get("context_window").and_then(Value::as_u64)
         .filter(|size| matches!(*size, crate::live_usage::CONTEXT_CAP_256K | crate::live_usage::CONTEXT_WINDOW_500K))
-        .or_else(|| data.get("context_cap").and_then(Value::as_u64))
-        .map(crate::live_usage::normalize_context_cap).unwrap_or(0);
+        .or_else(|| data.get("context_cap").and_then(Value::as_u64)
+            .filter(|&size| size == crate::live_usage::CONTEXT_CAP_256K))
+        .unwrap_or(0);
     let messages = data
         .get("num_chat_messages")
         .or_else(|| data.get("num_messages"))
@@ -592,6 +594,7 @@ mod tests {
         let cwd = root.join("工作目录");
         let row = ensure_new_session_at(&root, "test-session", &cwd, "新对话").unwrap();
         assert_eq!(row.title, "新对话");
+        assert_eq!(row.context_cap, 0);
         assert_eq!(row.cwd, cwd.to_string_lossy());
         let summary = row.dir.join("summary.json");
         let saved = row_from_summary(&summary).unwrap();
@@ -610,6 +613,11 @@ mod tests {
         with_cap["context_cap"] = serde_json::json!(256_000);
         std::fs::write(&summary, with_cap.to_string()).unwrap();
         assert_eq!(row_from_summary(&summary).unwrap().context_cap, 256_000);
+        with_cap["context_window"] = serde_json::json!(500_000);
+        assert_eq!(row_from_summary_data(&summary, &with_cap).unwrap().context_cap, 500_000);
+        with_cap["context_window"] = serde_json::json!(256_000);
+        assert_eq!(row_from_summary_data(&summary, &with_cap).unwrap().context_cap, 256_000);
+        with_cap["context_window"] = serde_json::json!(0);
         with_cap["context_cap"] = serde_json::json!(1);
         std::fs::write(&summary, with_cap.to_string()).unwrap();
         assert_eq!(row_from_summary(&summary).unwrap().context_cap, 0);

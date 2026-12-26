@@ -1564,8 +1564,12 @@ impl Shell {
         cx.notify();
     }
 
+    fn compact_cap(&self, id: &str) -> u64 {
+        self.sessions.iter().find(|session| session.id == id).map(|session| self.session_context_cap(session)).unwrap_or(0)
+    }
+
     fn sync_auto_compact_latch(&mut self, id: &str) {
-        let cap = self.sessions.iter().find(|session| session.id == id).map(|session| session.context_cap).unwrap_or(0);
+        let cap = self.compact_cap(id);
         if let Some(run) = self.runs.get_mut(id) {
             run.auto_compact_latched = crate::live_usage::auto_compact_latched(cap, run.context_usage.used, run.auto_compact_latched);
         }
@@ -1574,7 +1578,7 @@ impl Shell {
     fn maybe_auto_compact(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.active_id.as_deref() != Some(id) || self.environment.installing || self.rewinding_sessions.contains(id) { return; }
         self.sync_auto_compact_latch(id);
-        let cap = self.sessions.iter().find(|session| session.id == id).map(|session| session.context_cap).unwrap_or(0);
+        let cap = self.compact_cap(id);
         let decision = self.runs.get(id).map(|run| {
             let busy = run.context_ui.busy() || run.context_usage.estimated || run.sending() || run.opening_agent || run.opening_history.is_some() || run.queue_paused
                 || run.steer_pending.is_some() || !run.queue.is_empty() || run.call_reserved;
@@ -1599,7 +1603,7 @@ impl Shell {
                 if command.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("compact")) { return false; }
             }
         }
-        let cap = self.sessions.iter().find(|session| session.id == id).map(|session| session.context_cap).unwrap_or(0);
+        let cap = self.compact_cap(id);
         let Some(run) = self.runs.get_mut(id) else { return false; };
         if run.context_usage.estimated || run.context_ui.busy() { return false; }
         let used = run.context_usage.used;
@@ -1673,8 +1677,9 @@ impl Shell {
             self.thread_follow_bottom = true;
             self.thread_scroll.scroll_to_bottom();
         }
+        let compact_short = compact && self.session_context_cap(&session) == crate::live_usage::CONTEXT_CAP_256K;
         let run = self.runs.entry(session.id.clone()).or_insert_with(SessionRun::new);
-        if compact && session.context_cap == crate::live_usage::CONTEXT_CAP_256K {
+        if compact_short {
             run.auto_compact_latched = true;
         }
         run.context_ui.command = compact;

@@ -1,6 +1,6 @@
 [package]
 name = "grok-native"
-version = "0.2.53"
+version = "0.2.54"
 edition = "2021"
 publish = false
 description = "Native Grok Desktop using GPUI and DirectX on Windows."

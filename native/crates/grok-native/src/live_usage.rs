@@ -115,14 +115,18 @@ impl ContextUsage {
     }
 }
 
-/// Context cap the user can select for a session.
+/// A zero preference means no window was chosen. Only an explicit 500K
+/// preference may opt a dual-window model into long context.
 pub const CONTEXT_CAP_256K: u64 = 256_000;
 pub const CONTEXT_WINDOW_500K: u64 = 500_000;
 /// Compact once measured usage reaches this size, while the prompt is still under the selected cap.
 pub const CONTEXT_CAP_256K_COMPACT_AT: f64 = 230_400.;
 
 pub fn normalize_context_cap(value: u64) -> u64 {
-    if value == CONTEXT_CAP_256K { value } else { 0 }
+    match value {
+        CONTEXT_CAP_256K | CONTEXT_WINDOW_500K => value,
+        _ => 0,
+    }
 }
 
 pub fn should_auto_compact(cap: u64, used: f64, latched: bool, busy: bool) -> bool {
@@ -160,6 +164,7 @@ mod tests {
     #[test]
     fn auto_compact_starts_near_256k_and_does_not_repeat_until_usage_drops() {
         assert!(!should_auto_compact(0, 240_000., false, false));
+        assert!(!should_auto_compact(CONTEXT_WINDOW_500K, 240_000., false, false));
         assert!(!should_auto_compact(CONTEXT_CAP_256K, CONTEXT_CAP_256K_COMPACT_AT - 1., false, false));
         assert!(should_auto_compact(CONTEXT_CAP_256K, CONTEXT_CAP_256K_COMPACT_AT, false, false));
         assert!(!should_auto_compact(CONTEXT_CAP_256K, 240_000., false, true));
@@ -167,6 +172,7 @@ mod tests {
         assert!(!auto_compact_latched(CONTEXT_CAP_256K, 100_000., true));
         assert!(auto_compact_latched(CONTEXT_CAP_256K, CONTEXT_CAP_256K_COMPACT_AT, true));
         assert_eq!(normalize_context_cap(CONTEXT_CAP_256K), CONTEXT_CAP_256K);
+        assert_eq!(normalize_context_cap(CONTEXT_WINDOW_500K), CONTEXT_WINDOW_500K);
         assert_eq!(normalize_context_cap(200_000), 0);
     }
 }

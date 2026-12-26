@@ -372,6 +372,13 @@ pub struct ModelChoice {
     pub default_effort: String,
 }
 
+impl ModelChoice {
+    pub fn supports_context_switch(&self) -> bool {
+        self.context_size == Some(crate::live_usage::CONTEXT_CAP_256K as f64)
+            && self.max_context == Some(crate::live_usage::CONTEXT_WINDOW_500K)
+    }
+}
+
 pub fn load_models() -> Vec<ModelChoice> {
     let path = crate::paths::grok_home().join("models_cache.json");
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -875,8 +882,9 @@ pub fn save_session_context_cap(dir: &std::path::Path, cap: u64, window: Option<
     let cap = crate::live_usage::normalize_context_cap(cap);
     patch_json(&dir.join("summary.json"), |obj| {
         if let Some(size) = window { obj.insert("context_window".into(), Value::from(size)); }
-        if cap == 0 { obj.remove("context_cap"); }
-        else { obj.insert("context_cap".into(), Value::from(cap)); }
+        // Older desktops only understand context_cap as an early compaction threshold.
+        if cap == crate::live_usage::CONTEXT_CAP_256K { obj.insert("context_cap".into(), Value::from(cap)); }
+        else { obj.remove("context_cap"); }
     })
 }
 

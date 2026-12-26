@@ -74,7 +74,7 @@ impl ModelWindows {
         // During startup ACP may publish only the default size. This cache is a
         // hint to request a switch, never evidence that a switch succeeded.
         for m in models {
-            if m.context_size == Some(CONTEXT_CAP_256K as f64) && m.max_context == Some(CONTEXT_WINDOW_500K) {
+            if m.supports_context_switch() {
                 self.offered.entry(m.id.clone()).or_insert_with(|| vec![CONTEXT_CAP_256K, CONTEXT_WINDOW_500K]);
             }
         }
@@ -84,7 +84,7 @@ impl ModelWindows {
         use crate::live_usage::{CONTEXT_CAP_256K, CONTEXT_WINDOW_500K};
         let choices = self.offered.get(model)?;
         if !choices.contains(&CONTEXT_CAP_256K) || !choices.contains(&CONTEXT_WINDOW_500K) { return None; }
-        Some(if cap == CONTEXT_CAP_256K { CONTEXT_CAP_256K } else { CONTEXT_WINDOW_500K })
+        Some(if cap == CONTEXT_WINDOW_500K { CONTEXT_WINDOW_500K } else { CONTEXT_CAP_256K })
     }
 }
 
@@ -494,6 +494,9 @@ pub fn make_session(cli: &Path, cwd: &Path, title: &str, model: &str, access_mod
     };
     match agent.new_session().and_then(|id| crate::sessions::ensure_new_session(&id, &agent.shared.cwd, title)) {
         Ok(mut session) => {
+            // An initial CLI snapshot is not a user selection for this new chat.
+            // Restored chats, in contrast, keep their saved window.
+            session.context_cap = 0;
             match agent.configure(model, "", session.context_cap) {
                 Ok(()) if !model.is_empty() => session.model = model.into(),
                 Err(error) => {
@@ -2098,6 +2101,19 @@ mod tests {
         assert!(spawn_agent(Path::new("C:/unsafe%PATH%/grok.cmd"), false).is_err());
     }
 
+    #[test]
+    fn context_window_requires_an_explicit_long_choice_and_both_supported_sizes() {
+        let mut windows = super::ModelWindows::default();
+        windows.offered.insert("fixed".into(), vec![500000]);
+        windows.offered.insert("paired".into(), vec![500000, 256000]);
+        windows.selected = Some(("paired".into(), 500000));
+        assert_eq!(windows.target("paired", 0), Some(256000));
+        assert_eq!(windows.target("paired", 123), Some(256000));
+        assert_eq!(windows.target("paired", 500000), Some(500000));
+        assert_eq!(windows.target("fixed", 0), None);
+        assert_eq!(windows.target("missing", 500000), None);
+    }
+
     #[cfg(windows)]
     #[test]
     fn cli_prompt_uses_the_session_directory_and_applies_configuration_first() {
@@ -2281,11 +2297,13 @@ mod tests {
         }] } }));
         assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::Models { available, .. }
             if available[0].2 == Some(500000)));
-        for (cap, expected) in [(0, 500000), (256000, 256000)] {
+        for (cap, expected) in [(0, 256000), (500000, 500000), (256000, 256000)] {
             let staged = agent.stage_configuration(model.into(), "xhigh".into(), cap);
             assert!(agent.apply_configuration(staged).unwrap());
             assert_eq!(agent.selected_window(model), Some(expected));
             assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::ContextWindow { size, .. } if size == expected));
+            agent.configure(model, "xhigh", cap).unwrap();
+            assert!(event_rx.try_recv().is_err(), "resending with the same window must not switch it again");
         }
         assert_eq!(agent.prompt("/compact", &[], &[]).unwrap(), "end_turn");
         assert!(matches!(event_rx.recv_timeout(wait).unwrap(), LiveEvent::PromptDispatch));

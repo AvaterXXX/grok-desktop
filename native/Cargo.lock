@@ -2404,7 +2404,7 @@ checksum = "12101ecc8225ea6d675bc70263074eab6169079621c2186fe0c66590b2df9681"
 
 [[package]]
 name = "grok-native"
-version = "0.2.53"
+version = "0.2.54"
 dependencies = [
  "base64",
  "chrono",
